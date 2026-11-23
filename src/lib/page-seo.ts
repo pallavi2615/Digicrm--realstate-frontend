@@ -85,6 +85,7 @@ export type CmsPageSeoFilters = {
   page_size?: number;
 };
 
+<<<<<<< HEAD
 export type PageSeoPrerenderResponse = {
   success: boolean;
   message: string;
@@ -117,6 +118,8 @@ export type PageSeoPrerenderAllResponse = {
   results: PageSeoPrerenderAllResult[];
 };
 
+=======
+>>>>>>> 928ed6e23e5513d6062cf6be5d3b9bd2b9a2b8ed
 type RouteModule = {
   Route?: {
     path?: string;
@@ -168,8 +171,13 @@ function getPublicRoutePaths(): string[] {
       (route): route is NonNullable<RouteModule["Route"]> =>
         Boolean(
           route &&
+<<<<<<< HEAD
             typeof route.path === "string" &&
             typeof route.options?.component === "function",
+=======
+          typeof route.path === "string" &&
+          typeof route.options?.component === "function",
+>>>>>>> 928ed6e23e5513d6062cf6be5d3b9bd2b9a2b8ed
         ),
     )
     .filter((route) => {
@@ -343,6 +351,7 @@ export async function getPublicPageSeo(
     `/api/v1/cms/public/page-seo?path=${encodeURIComponent(normalizedPath)}`,
   );
 }
+<<<<<<< HEAD
 
 /**
  * Generate static HTML for an individual SEO record.
@@ -369,3 +378,5 @@ export async function prerenderAllPageSeo(): Promise<PageSeoPrerenderAllResponse
     },
   );
 }
+=======
+>>>>>>> 928ed6e23e5513d6062cf6be5d3b9bd2b9a2b8ed

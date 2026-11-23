@@ -9,8 +9,6 @@ import {
   getPageSeoRecords,
   isRegisteredPublicRoute,
   normalizePageSeoPath,
-  prerenderAllPageSeo,
-  prerenderPageSeo,
   updatePageSeo,
   type CmsPageSeo,
   type CmsPageSeoPayload,
@@ -42,7 +40,6 @@ import { toast } from "sonner";
 import {
   Plus,
   Search,
-  FileCode2,
   Pencil,
   Trash2,
   Loader2,
@@ -119,8 +116,6 @@ function SeoManagement() {
   const [editing, setEditing] = useState<CmsPageSeo | null>(null);
   const [form, setForm] = useState<CmsPageSeoPayload>(EMPTY_FORM);
   const [keywordsText, setKeywordsText] = useState("");
-  const [prerenderingId, setPrerenderingId] = useState<string | null>(null);
-  const [prerenderAllPending, setPrerenderAllPending] = useState(false);
 
   const recordsQuery = useQuery({
     queryKey: [
@@ -336,50 +331,6 @@ function SeoManagement() {
     deleteMutation.mutate(record.id);
   }
 
-  async function handlePrerender(record: CmsPageSeo) {
-    setPrerenderingId(record.id);
-
-    try {
-      const result = await prerenderPageSeo(record.id);
-      toast.success(`Static HTML generated for ${result.page_path}`);
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to generate page HTML",
-      );
-    } finally {
-      setPrerenderingId(null);
-    }
-  }
-
-  async function handlePrerenderAll() {
-    setPrerenderAllPending(true);
-
-    try {
-      const result = await prerenderAllPageSeo();
-      const { total, generated, failed } = result.summary;
-
-      if (failed > 0) {
-        toast.error(
-          `Pre-render completed: ${generated} of ${total} pages generated; ${failed} failed.`,
-        );
-      } else {
-        toast.success(
-          total === 0
-            ? "There are no active SEO records to generate."
-            : `Successfully generated HTML for all ${generated} active pages.`,
-        );
-      }
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Failed to generate HTML for all pages",
-      );
-    } finally {
-      setPrerenderAllPending(false);
-    }
-  }
-
   const routeIsValid =
     !!form.page_path.trim() &&
     isRegisteredPublicRoute(form.page_path);
@@ -400,26 +351,10 @@ function SeoManagement() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={prerenderAllPending || prerenderingId !== null}
-            onClick={() => void handlePrerenderAll()}
-          >
-            {prerenderAllPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <FileCode2 className="h-4 w-4" />
-            )}
-            Prerender All
-          </Button>
-
-          <Button size="sm" onClick={openCreateDialog}>
-            <Plus className="h-4 w-4" />
-            Create New SEO Data
-          </Button>
-        </div>
+        <Button size="sm" onClick={openCreateDialog}>
+          <Plus className="h-4 w-4" />
+          Create New SEO Data
+        </Button>
       </div>
 
       <Card className="p-4 space-y-4">
@@ -549,23 +484,6 @@ function SeoManagement() {
 
                   <TableCell>
                     <div className="flex justify-end gap-1">
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        title="Prerender page HTML"
-                        disabled={
-                          prerenderAllPending ||
-                          prerenderingId !== null
-                        }
-                        onClick={() => void handlePrerender(record)}
-                      >
-                        {prerenderingId === record.id ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <FileCode2 className="h-4 w-4" />
-                        )}
-                      </Button>
-
                       <Button
                         size="icon"
                         variant="ghost"
