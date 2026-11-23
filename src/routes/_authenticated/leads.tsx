@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@/lib/react-data-client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, apiUpload, apiDownload } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
+import { Country, State } from "country-state-city";
+import { useCurrency } from "@/hooks/use-currency";
 import { usePermissions } from "@/contexts/PermissionsContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -140,6 +142,7 @@ interface Lead {
   industry?: string | null;
   city?: string | null;
   country?: string | null;
+  state?: string | null;
   score: number;
   custom_fields: Record<string, any>;
   created_at: string;
@@ -203,6 +206,7 @@ interface CreateLeadPayload {
   industry: string;
   city: string;
   country: string;
+  state: string;
   designation: string;
   message: string;
   source: string;
@@ -343,7 +347,7 @@ function getInitials(name: string | null | undefined, fallback?: string | null):
 
 const emptyForm: CreateLeadPayload = {
   name: "", email: "", phone: "", company: "",
-  industry: "", city: "", country: "", designation: "",
+  industry: "", city: "", country: "", state: "", designation: "",
   message: "", source: "manual", priority: "medium", value: "",
   assigned_to: "",
 };
@@ -435,13 +439,6 @@ const toNumber = (v: string) => {
 
 const tenantLabel = (t: Tenant) =>
   t.name ?? t.company_name ?? `Tenant #${t.id}`;
-
-const currencyFormatter = {
-  format: (n: number) => {
-    if (!Number.isFinite(n)) return "£0";
-    return `£${n.toLocaleString("en-GB", { maximumFractionDigits: 0 })}`;
-  },
-};
 
 function getUserDisplayName(
   userId: number | null | undefined,
@@ -560,6 +557,7 @@ async function setLeadPriority(lead: Lead, on: boolean): Promise<void> {
 
 function LeadsPage() {
   const qc = useQueryClient();
+  const { format: formatCurrency } = useCurrency();
   const { hasRole, loading: authLoading, user } = useAuth();
   const { role: permissionsRole } = usePermissions();
 
@@ -635,6 +633,12 @@ const renameLeadStatus = useMutation({
 
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState<CreateLeadPayload>(emptyForm);
+  const countries = useMemo(() => Country.getAllCountries(), []);
+  const selectedCountry = countries.find((country) => country.name === form.country);
+  const states = useMemo(
+    () => (selectedCountry ? State.getStatesOfCountry(selectedCountry.isoCode) : []),
+    [selectedCountry],
+  );
   const [viewingLead, setViewingLead] = useState<Lead | null>(null);
   const [viewLoading, setViewLoading] = useState(false);
   const [editingLead, setEditingLead] = useState<Lead | null>(null);
@@ -942,6 +946,7 @@ const renameLeadStatus = useMutation({
         method: "POST",
         body: JSON.stringify({
           ...payload,
+          state: undefined,
           estimated_value: numericValue,
           assigned_to: payload.assigned_to ? Number(payload.assigned_to) : null,
           custom_fields: {
@@ -950,6 +955,7 @@ const renameLeadStatus = useMutation({
             industry: payload.industry.trim(),
             city: payload.city.trim(),
             country: payload.country.trim(),
+            state: payload.state.trim(),
           },
         }),
       });
@@ -1395,13 +1401,43 @@ const renameLeadStatus = useMutation({
                         <Input id="industry" value={form.industry} onChange={(e) => setForm((f) => ({ ...f, industry: e.target.value }))} placeholder="e.g. IT" />
                       </div>
                       <div className="grid gap-2">
-                        <Label htmlFor="city">City</Label>
-                        <Input id="city" value={form.city} onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} placeholder="e.g. Noida" />
+                        <Label htmlFor="country">Country</Label>
+                        <Select
+                          value={form.country}
+                          onValueChange={(value) => setForm((f) => ({ ...f, country: value, state: "", city: "" }))}
+                        >
+                          <SelectTrigger id="country"><SelectValue placeholder="Select country" /></SelectTrigger>
+                          <SelectContent className="max-h-60">
+                            {countries.map((country) => (
+                              <SelectItem key={country.isoCode} value={country.name}>
+                                {country.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
                       <div className="grid gap-2">
-                        <Label htmlFor="country">Country</Label>
-                        <Input id="country" value={form.country} onChange={(e) => setForm((f) => ({ ...f, country: e.target.value }))} placeholder="e.g. India" />
+                        <Label htmlFor="state">State</Label>
+                        <Select
+                          value={form.state}
+                          onValueChange={(value) => setForm((f) => ({ ...f, state: value, city: "" }))}
+                          disabled={!selectedCountry || states.length === 0}
+                        >
+                          <SelectTrigger id="state"><SelectValue placeholder="Select state" /></SelectTrigger>
+                          <SelectContent className="max-h-60">
+                            {states.map((state) => (
+                              <SelectItem key={state.isoCode} value={state.name}>
+                                {state.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
+                    </div>
+
+                    <div className="grid gap-2">
+                      <Label htmlFor="city">City</Label>
+                      <Input id="city" value={form.city} onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))} placeholder="Enter city" />
                     </div>
 
                     <div className="grid gap-2">
@@ -2051,7 +2087,7 @@ const renameLeadStatus = useMutation({
                         )}
                       </TableCell>
                       <TableCell className="text-left text-sm font-semibold text-slate-800 dark:text-white">
-                        {amount > 0 ? currencyFormatter.format(amount) : "—"}
+                        {amount > 0 ? formatCurrency(amount) : "—"}
                       </TableCell>
                       <TableCell className="text-left">
                         <span
@@ -2291,7 +2327,7 @@ const renameLeadStatus = useMutation({
                 <DetailRow label="Source" value={viewingLead.source} />
                 <DetailRow
                   label="Value"
-                  value={getLeadAmount(viewingLead) > 0 ? currencyFormatter.format(getLeadAmount(viewingLead)) : null}
+                  value={getLeadAmount(viewingLead) > 0 ? formatCurrency(getLeadAmount(viewingLead)) : null}
                 />
                 {viewingLead.assigned_to && (
                   <DetailRow
@@ -2405,7 +2441,7 @@ const renameLeadStatus = useMutation({
                     </Select>
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="edit-value">Value (₹)</Label>
+                    <Label htmlFor="edit-value">Value</Label>
                     <Input id="edit-value" type="text" inputMode="decimal" value={editForm.value} onChange={(e) => setEditForm((f) => f && { ...f, value: sanitizeNumericInput(e.target.value) })} placeholder="0" />
                   </div>
                 </div>

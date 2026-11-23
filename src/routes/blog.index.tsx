@@ -1,3 +1,4 @@
+
 import { defineRoute, Link } from "@/lib/router-compat";
 import { useQuery } from "@/lib/react-data-client";
 import { SiteShell } from "@/components/site-shell";
@@ -65,30 +66,56 @@ function BlogIndex() {
           </h1>
         </div>
       </section>
+
       <section className="py-16 px-6 max-w-6xl mx-auto">
         {isLoading ? (
-          <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin" /></div>
+          <div className="flex justify-center py-16">
+            <Loader2 className="h-6 w-6 animate-spin" />
+          </div>
         ) : posts.length === 0 ? (
           <div className="text-center py-16 text-muted-foreground">No posts yet.</div>
         ) : (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {posts.map((p) => (
-              <Link key={p.id} to="/blog/$slug" params={{ slug: p.slug }}
-                className="group rounded-xl border border-border/60 bg-card overflow-hidden hover:border-primary/40 hover:shadow-elegant transition-all">
+              <Link
+                key={p.id}
+                to="/blog/$slug"
+                params={{ slug: p.slug }}
+                className="group rounded-xl border border-border/60 bg-card overflow-hidden hover:border-primary/40 hover:shadow-elegant transition-all"
+              >
                 {p.cover_image ? (
-                  <img src={p.cover_image} alt={p.title} className="w-full h-40 object-cover" loading="lazy" />
+                  <div className="w-full h-40 bg-muted/30 flex items-center justify-center overflow-hidden">
+                    <img
+                      src={p.cover_image}
+                      alt={p.title}
+                      className="w-full h-full object-contain"
+                      loading="lazy"
+                    />
+                  </div>
                 ) : (
                   <div className="w-full h-40 gradient-primary" />
                 )}
+
                 <div className="p-5">
                   <div className="flex gap-1.5 mb-2 flex-wrap">
-                    {p.tags.slice(0, 2).map(t => <Badge key={t} variant="secondary" className="text-[10px]">{t}</Badge>)}
+                    {(p.tags ?? []).slice(0, 2).map(t => (
+                      <Badge key={t} variant="secondary" className="text-[10px]">{t}</Badge>
+                    ))}
                   </div>
-                  <h2 className="font-semibold text-lg leading-tight group-hover:text-primary transition-colors" style={{ fontFamily: "var(--font-display)" }}>{p.title}</h2>
+
+                  <h2 className="font-semibold text-lg leading-tight group-hover:text-primary transition-colors" style={{ fontFamily: "var(--font-display)" }}>
+                    {p.title}
+                  </h2>
+
                   <p className="mt-2 text-sm text-muted-foreground line-clamp-2">{p.excerpt}</p>
+
                   <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground">
-                    <span className="flex items-center gap-1"><Clock className="h-3 w-3" /> {p.reading_minutes} min read</span>
-                    <span className="flex items-center gap-1 text-primary">Read <ArrowRight className="h-3 w-3" /></span>
+                    <span className="flex items-center gap-1">
+                      <Clock className="h-3 w-3" /> {p.reading_minutes} min read
+                    </span>
+                    <span className="flex items-center gap-1 text-primary">
+                      Read <ArrowRight className="h-3 w-3" />
+                    </span>
                   </div>
                 </div>
               </Link>

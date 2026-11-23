@@ -11,6 +11,7 @@ import {
   MessageSquare, Users, Zap, LayoutGrid, StickyNote, History, Flag, CircleDot,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Banknote } from "lucide-react";
 
 interface Props {
   leadId: number | null;
@@ -250,11 +251,12 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
               {/* Summary tiles */}
               {s && (
                 <div className="grid grid-cols-3 gap-2">
-                  <Tile
-                    icon={IndianRupee} label="Value"
-                    value={p.estimated_value > 0 ? currency.format(p.estimated_value) : "—"}
-                    cls="border-blue-100 bg-blue-50 dark:border-blue-500/30 dark:bg-blue-500/10"
-                  />
+<Tile
+  icon={Banknote}
+  label="Value"
+  value={p.estimated_value > 0 ? currency.format(p.estimated_value) : "—"}
+  cls="border-blue-100 bg-blue-50 dark:border-blue-500/30 dark:bg-blue-500/10"
+/>
                   <Tile
                     icon={FileText} label="Proposals" value={String(s.total_proposals ?? 0)}
                     cls="border-violet-100 bg-violet-50 dark:border-violet-500/30 dark:bg-violet-500/10"

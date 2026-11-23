@@ -4,7 +4,9 @@ import { defineRoute } from "@/lib/router-compat";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@/lib/react-data-client";
 import { apiFetch, apiUpload, apiDownload } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
-import { useEffect, useRef, useState } from "react";
+import { useCurrency } from "@/hooks/use-currency";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Country, State } from "country-state-city";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,7 +27,7 @@ import {
 } from "@/components/ui/select";
 import {
   Plus, Search, Trash2, Pencil, Loader2, Building2, Globe, Upload, Download, Eye,
-  Users, CheckCircle2, IndianRupee, Mail, Phone, MapPin,
+  Users, CheckCircle2, Banknote, Mail, Phone, MapPin,
   ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -49,6 +51,7 @@ interface Company {
   annual_revenue: number | null;
   city: string | null;
   country: string | null;
+  state?: string | null;
   notes: string | null;
   created_at: string;
   updated_at?: string;
@@ -89,7 +92,7 @@ type IconType = React.ComponentType<{ className?: string }>;
 
 const empty = {
   name: "", industry: "", website: "", phone: "", email: "",
-  employee_count: 0, annual_revenue: 0, city: "", country: "", notes: "",
+  employee_count: 0, annual_revenue: 0, city: "", country: "", state: "", notes: "",
 };
 
 // FastAPI/Pydantic rejects "" for typed fields like EmailStr, so send null instead.
@@ -134,12 +137,18 @@ function normalize(row: Record<string, unknown>): Company {
     combinedLocation = true;
     writeKeys.city = "location";
     const raw = row.location ? String(row.location) : "";
-    const idx = raw.lastIndexOf(",");
-    if (idx >= 0) {
-      out.city = raw.slice(0, idx).trim() || null;
-      out.country = raw.slice(idx + 1).trim() || null;
+    const parts = raw.split(",").map((part) => part.trim()).filter(Boolean);
+    if (parts.length >= 3) {
+      out.city = parts[0] || null;
+      out.state = parts.slice(1, -1).join(", ") || null;
+      out.country = parts[parts.length - 1] || null;
+    } else if (parts.length === 2) {
+      out.city = parts[0] || null;
+      out.state = null;
+      out.country = parts[1] || null;
     } else {
       out.city = raw.trim() || null;
+      out.state = null;
       out.country = null;
     }
   }
@@ -150,12 +159,13 @@ function toPayload(form: typeof empty) {
   const location = combinedLocation
     ? {
         [writeKeys.city]: nullIfEmpty(
-          [form.city.trim(), form.country.trim()].filter(Boolean).join(", "),
+          [form.city.trim(), form.state.trim(), form.country.trim()].filter(Boolean).join(", "),
         ),
       }
     : {
         [writeKeys.city]: nullIfEmpty(form.city),
         [writeKeys.country]: nullIfEmpty(form.country),
+        state: nullIfEmpty(form.state),
       };
 
   return {
@@ -170,20 +180,6 @@ function toPayload(form: typeof empty) {
     ...location,
   };
 }
-
-// All money in the app is in rupees
-const inr = {
-  format: (n: number) => {
-    if (!Number.isFinite(n)) return "£0";
-    return `£${n.toLocaleString("en-GB", { maximumFractionDigits: 0 })}`;
-  },
-};
-
-// Aur formatRevenue:
-const formatRevenue = (v: unknown) => {
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? inr.format(n) : null;
-};
 
 // ───────── Look & feel (same language as the Leads page) ─────────
 const avatarColors = [
@@ -226,6 +222,11 @@ const FIELD_LABEL = "text-xs font-medium uppercase tracking-wide text-slate-500 
 const PAGE_SIZES = [5, 10, 25, 50];
 
 function CompaniesPage() {
+  const { format: formatCurrency } = useCurrency();
+  const formatRevenue = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? formatCurrency(n) : null;
+  };
   const perms = usePermissions();
   const { hasRole, loading: authLoading } = useAuth();
   // super admins get read-only access here; also stay read-only until auth has loaded
@@ -242,7 +243,14 @@ function CompaniesPage() {
   const [viewing, setViewing] = useState<Company | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Company | null>(null);
   const [form, setForm] = useState(empty);
+  const countries = useMemo(() => Country.getAllCountries(), []);
+  const selectedCountry = countries.find((country) => country.name === form.country);
+  const states = useMemo(
+    () => (selectedCountry ? State.getStatesOfCountry(selectedCountry.isoCode) : []),
+    [selectedCountry],
+  );
   const [page, setPage] = useState(1); // 1-based, same as the API
+  const [tileFilter, setTileFilter] = useState<"all" | "active" | "employees" | "revenue">("all");
   const [pageSize, setPageSize] = useState(10);
 
   // Debounce the search box so we hit the API once typing pauses
@@ -257,13 +265,16 @@ function CompaniesPage() {
 
   // ⭐ Pagination + search are done by the backend. We only ask for one page at a time.
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ["companies", debouncedSearch, page, pageSize],
+    queryKey: ["companies", debouncedSearch, tileFilter, page, pageSize],
     placeholderData: keepPreviousData,
     queryFn: async (): Promise<CompaniesPageData> => {
       const params = new URLSearchParams();
       params.set("page", String(page));
       params.set("size", String(pageSize));
       if (debouncedSearch) params.set("search", debouncedSearch);
+      if (tileFilter === "active") params.set("status", "active");
+      if (tileFilter === "employees") params.set("has_employees", "true");
+      if (tileFilter === "revenue") params.set("has_revenue", "true");
 
       const res = await apiFetch<CompaniesResponse>(`${BASE}?${params.toString()}`);
 
@@ -375,7 +386,7 @@ function CompaniesPage() {
       name: c.name, industry: c.industry ?? "", website: c.website ?? "",
       phone: c.phone ?? "", email: c.email ?? "",
       employee_count: c.employee_count ?? 0, annual_revenue: Number(c.annual_revenue ?? 0),
-      city: c.city ?? "", country: c.country ?? "", notes: c.notes ?? "",
+      city: c.city ?? "", country: c.country ?? "", state: c.state ?? "", notes: c.notes ?? "",
     });
     setOpen(true);
   };
@@ -439,10 +450,14 @@ function CompaniesPage() {
       {/* ───────── Stat cards ───────── */}
       {stats && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard label="Total" value={stats.total.toLocaleString("en-IN")} icon={Building2} tone="blue" />
-          <StatCard label="Active" value={stats.active.toLocaleString("en-IN")} icon={CheckCircle2} tone="green" />
-          <StatCard label="Employees" value={stats.total_employees.toLocaleString("en-IN")} icon={Users} tone="violet" />
-          <StatCard label="Revenue" value={inr.format(stats.total_revenue ?? 0)} icon={IndianRupee} tone="orange" />
+          <StatCard label="Total" value={stats.total.toLocaleString("en-IN")} icon={Building2} tone="blue"
+            onClick={() => { setTileFilter("all"); setPage(1); }} />
+          <StatCard label="Active" value={stats.active.toLocaleString("en-IN")} icon={CheckCircle2} tone="green"
+            onClick={() => { setTileFilter("active"); setPage(1); }} />
+          <StatCard label="Employees" value={stats.total_employees.toLocaleString("en-IN")} icon={Users} tone="violet"
+            onClick={() => { setTileFilter("employees"); setPage(1); }} />
+          <StatCard label="Revenue" value={formatCurrency(stats.total_revenue ?? 0)} icon={Banknote} tone="orange"
+            onClick={() => { setTileFilter("revenue"); setPage(1); }} />
         </div>
       )}
 
@@ -680,10 +695,41 @@ function CompaniesPage() {
             <div className="space-y-1.5"><Label className={FIELD_LABEL}>Website</Label><Input className={FIELD} value={form.website} onChange={(e) => setForm({...form, website: e.target.value})} /></div>
             <div className="space-y-1.5"><Label className={FIELD_LABEL}>Email</Label><Input className={FIELD} value={form.email} onChange={(e) => setForm({...form, email: e.target.value})} /></div>
             <div className="space-y-1.5"><Label className={FIELD_LABEL}>Phone</Label><Input className={FIELD} value={form.phone} onChange={(e) => setForm({...form, phone: e.target.value})} /></div>
-            <div className="space-y-1.5"><Label className={FIELD_LABEL}>City</Label><Input className={FIELD} value={form.city} onChange={(e) => setForm({...form, city: e.target.value})} /></div>
-            <div className="space-y-1.5"><Label className={FIELD_LABEL}>Country</Label><Input className={FIELD} value={form.country} onChange={(e) => setForm({...form, country: e.target.value})} /></div>
-            <div className="space-y-1.5"><Label className={FIELD_LABEL}>Employees</Label><Input className={FIELD} type="number" value={form.employee_count} onChange={(e) => setForm({...form, employee_count: Number(e.target.value)})} /></div>
-            <div className="space-y-1.5"><Label className={FIELD_LABEL}>Annual Revenue (₹)</Label><Input className={FIELD} type="number" value={form.annual_revenue} onChange={(e) => setForm({...form, annual_revenue: Number(e.target.value)})} /></div>
+            <div className="space-y-1.5">
+              <Label className={FIELD_LABEL}>Country</Label>
+              <Select
+                value={form.country}
+                onValueChange={(value) => setForm({ ...form, country: value, state: "", city: "" })}
+              >
+                <SelectTrigger className={FIELD}><SelectValue placeholder="Select country" /></SelectTrigger>
+                <SelectContent>
+                  {countries.map((country) => (
+                    <SelectItem key={country.isoCode} value={country.name}>{country.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label className={FIELD_LABEL}>State</Label>
+              <Select
+                value={form.state}
+                onValueChange={(value) => setForm({ ...form, state: value, city: "" })}
+                disabled={!selectedCountry || states.length === 0}
+              >
+                <SelectTrigger className={FIELD}><SelectValue placeholder={selectedCountry ? "Select state" : "Select country first"} /></SelectTrigger>
+                <SelectContent>
+                  {states.map((state) => (
+                    <SelectItem key={state.isoCode} value={state.name}>{state.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label className={FIELD_LABEL}>City</Label>
+              <Input className={FIELD} placeholder="Enter city" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
+            </div>
+            <div className="space-y-1.5"><Label className={FIELD_LABEL}>Employees</Label><Input className={FIELD} type="text" inputMode="numeric" pattern="[0-9]*" value={form.employee_count} onChange={(e) => setForm({...form, employee_count: Number(e.target.value.replace(/\D/g, "")) || 0})} /></div>
+            <div className="space-y-1.5"><Label className={FIELD_LABEL}>Annual Revenue </Label><Input className={FIELD} type="text" inputMode="numeric" pattern="[0-9]*" value={form.annual_revenue} onChange={(e) => setForm({...form, annual_revenue: Number(e.target.value.replace(/\D/g, "")) || 0})} /></div>
             <div className="space-y-1.5 sm:col-span-2"><Label className={FIELD_LABEL}>Notes</Label><Textarea className="rounded-lg border-slate-200 dark:border-slate-700 dark:bg-slate-900/70" rows={3} value={form.notes} onChange={(e) => setForm({...form, notes: e.target.value})} /></div>
           </div>
           <DialogFooter className="gap-2">

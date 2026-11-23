@@ -111,10 +111,11 @@ function avatarTone(name: string) {
   return AVATAR_TONES[h % AVATAR_TONES.length];
 }
 
-function StatCard({ title, value, icon: Icon, tone, solid = false }: { title: string; value: number; icon: React.ComponentType<{ className?: string }>; tone: Tone; solid?: boolean; }) {
+function StatCard({ title, value, icon: Icon, tone, solid = false, onClick }: { title: string; value: number; icon: React.ComponentType<{ className?: string }>; tone: Tone; solid?: boolean; onClick?: () => void; }) {
   const t = TONES[tone];
   return (
-    <div className={`rounded-2xl border p-4 ${t.card}`}>
+    <div onClick={onClick} role={onClick ? "button" : undefined} tabIndex={onClick ? 0 : undefined} onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined} className={`rounded-2xl border p-4 transition-all ${onClick ? "cursor-pointer hover:shadow-md" : ""} ${t.card}`}>
+
       <div className="flex items-center gap-3">
         <div className={`h-12 w-12 shrink-0 rounded-full flex items-center justify-center ${solid ? t.solid : t.soft}`}><Icon className="h-5 w-5" /></div>
         <div className="min-w-0">
@@ -145,6 +146,7 @@ function ContactsPage() {
   
   const [search, setSearch] = useState("");
   const [companyFilter, setCompanyFilter] = useState<string>("all");
+  const [tileFilter, setTileFilter] = useState<"all" | "email" | "company" | "priority">("all");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Contact | null>(null);
   const [viewing, setViewing] = useState<Contact | null>(null);
@@ -164,13 +166,14 @@ function ContactsPage() {
 
   // ✅ Backend Pagination & Filtering Query
   const { data: contactsData, isLoading, isFetching } = useQuery({
-    queryKey: ["contacts", page, pageSize, search, companyFilter],
+    queryKey: ["contacts", page, pageSize, search, companyFilter, tileFilter],
     queryFn: async () => {
       const params = new URLSearchParams();
       params.append("page", String(page));
       params.append("size", String(pageSize));
       if (search) params.append("search", search);
       if (companyFilter !== "all") params.append("company_id", companyFilter);
+      if (tileFilter !== "all") params.append("tile_filter", tileFilter);
 
       const res = await apiFetch<ContactsPaginatedResponse>(`${BASE}?${params.toString()}`);
       
@@ -309,10 +312,10 @@ function ContactsPage() {
 
       {/* STAT CARDS */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard title="Total" value={stats.total} icon={Users} tone="blue" />
-        <StatCard title="With Email" value={stats.withEmail} icon={AtSign} tone="green" solid />
-        <StatCard title="With Company" value={stats.withCompany} icon={Building2} tone="orange" />
-        <StatCard title="Priority" value={stats.priority} icon={Star} tone="purple" solid />
+        <StatCard title="Total" value={stats.total} icon={Users} tone="blue" onClick={() => { setTileFilter("all"); setPage(1); }} />
+        <StatCard title="With Email" value={stats.withEmail} icon={AtSign} tone="green" solid onClick={() => { setTileFilter("email"); setPage(1); }} />
+        <StatCard title="With Company" value={stats.withCompany} icon={Building2} tone="orange" onClick={() => { setTileFilter("company"); setPage(1); }} />
+        <StatCard title="Priority" value={stats.priority} icon={Star} tone="purple" solid onClick={() => { setTileFilter("priority"); setPage(1); }} />
       </div>
 
       {/* TABLE CARD */}
