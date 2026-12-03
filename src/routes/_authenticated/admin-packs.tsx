@@ -2,7 +2,7 @@ import { defineRoute, Link } from "@/lib/router-compat";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@/lib/react-data-client";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { apiFetch } from "@/lib/api";
 import { RoleGuard } from "@/components/role-guard";
 import {
   INDUSTRY_PACKS,
@@ -15,7 +15,7 @@ import {
   type VerificationKind,
 } from "@/lib/industry-packs";
 import { INDUSTRY_GROUPS } from "@/lib/industry-taxonomy";
-import { usePackConfigs, usePackOverride, applyConfigs } from "@/lib/pack-config";
+import { usePackConfigs, applyConfigs } from "@/lib/pack-config";
 import { mergePack, packFromRow } from "@/lib/pack-merge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -57,14 +57,14 @@ const isBuiltIn = (group: string, slug: string) =>
 
 function PackCms() {
   const qc = useQueryClient();
-  const { data: rows = [] } = usePackConfigs();
+  const { data: rows = [], isLoading } = usePackConfigs({ globalOnly: true });
   const allPacks = useMemo(() => applyConfigs(rows), [rows]);
   const archived = useMemo(() => rows.filter((r) => r.archived_at && r.is_custom), [rows]);
 
   const [key, setKey] = useState(`${INDUSTRY_PACKS[0]!.group}::${INDUSTRY_PACKS[0]!.slug}`);
   const [group, slug] = key.split("::") as [string, string];
   const builtIn = useMemo(() => INDUSTRY_PACKS.find((p) => p.group === group && p.slug === slug), [group, slug]);
-  const { data: override, isLoading } = usePackOverride(group, slug);
+  const override = rows.find((row) => row.group_slug === group && row.pack_slug === slug) ?? null;
   const custom = !builtIn;
 
   const base = useMemo<IndustryPack>(
@@ -80,7 +80,7 @@ function PackCms() {
     setDescription(override?.description ?? "");
   }, [builtIn, override, isLoading, group, slug]);
 
-  const payload = (d: IndustryPack, asCustom: boolean, userId: string | null) => ({
+  const payload = (d: IndustryPack, asCustom: boolean) => ({
     group_slug: d.group,
     pack_slug: d.slug,
     name: d.name,
@@ -100,24 +100,15 @@ function PackCms() {
     agents: d.agents,
     is_custom: asCustom,
     archived_at: null,
-    updated_by: userId,
   });
 
   const save = useMutation({
     mutationFn: async () => {
-      const { data: auth } = await supabase.auth.getUser();
-      const body = payload(draft, custom, auth.user?.id ?? null);
-      const { data: existing } = await supabase
-        .from("pack_configs")
-        .select("id")
-        .is("tenant_id", null)
-        .eq("group_slug", draft.group)
-        .eq("pack_slug", draft.slug)
-        .maybeSingle();
-      const { error } = existing
-        ? await supabase.from("pack_configs").update(body as never).eq("id", (existing as { id: string }).id)
-        : await supabase.from("pack_configs").insert(body as never);
-      if (error) throw error;
+      const body = payload(draft, custom);
+      await apiFetch(`/api/v1/packs/configs/${encodeURIComponent(draft.group)}/${encodeURIComponent(draft.slug)}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
     },
     onSuccess: () => {
       toast.success("Pack saved");
@@ -129,8 +120,9 @@ function PackCms() {
 
   const reset = useMutation({
     mutationFn: async () => {
-      const { error } = await supabase.from("pack_configs").delete().is("tenant_id", null).eq("group_slug", group).eq("pack_slug", slug);
-      if (error) throw error;
+      await apiFetch(`/api/v1/packs/configs/${encodeURIComponent(group)}/${encodeURIComponent(slug)}`, {
+        method: "DELETE",
+      });
     },
     onSuccess: () => {
       toast.success(custom ? "Pack deleted" : "Reverted to the built-in pack");
@@ -144,13 +136,10 @@ function PackCms() {
 
   const setArchived = useMutation({
     mutationFn: async (value: string | null) => {
-      const { error } = await supabase
-        .from("pack_configs")
-        .update({ archived_at: value } as never)
-        .is("tenant_id", null)
-        .eq("group_slug", group)
-        .eq("pack_slug", slug);
-      if (error) throw error;
+      await apiFetch(`/api/v1/packs/configs/${encodeURIComponent(group)}/${encodeURIComponent(slug)}/archive`, {
+        method: "PATCH",
+        body: JSON.stringify({ archived_at: value }),
+      });
     },
 
     onSuccess: (_d, value) => {
@@ -163,7 +152,6 @@ function PackCms() {
 
   const createPack = useMutation({
     mutationFn: async (p: { group: string; slug: string; name: string; tagline: string; from?: IndustryPack }) => {
-      const { data: auth } = await supabase.auth.getUser();
       const src = p.from ?? draft;
       const next: IndustryPack = p.from
         ? { ...src, group: p.group, slug: p.slug, name: p.name, tagline: p.tagline }
@@ -177,8 +165,10 @@ function PackCms() {
             kpiLabels: ["Total", "Conversion rate", "Pipeline value"],
             verifications: [],
           };
-      const { error } = await supabase.from("pack_configs").insert(payload(next, true, auth.user?.id ?? null) as never);
-      if (error) throw error;
+      await apiFetch("/api/v1/packs/configs", {
+        method: "POST",
+        body: JSON.stringify(payload(next, true)),
+      });
       return next;
     },
     onSuccess: (next) => {

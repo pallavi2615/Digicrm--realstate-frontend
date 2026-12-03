@@ -178,9 +178,9 @@ export function SiteHeader() {
     return () => sub.subscription.unsubscribe();
   }, []);
 
-  // Hide DigiAI and DigiPortal from the Products dropdown.
+  // Keep DigiAI visible; hide only DigiPortal from the Products dropdown.
   const visibleProducts = PRODUCTS.filter(
-    (p) => !["digiai", "digiportal"].includes(p.name.trim().toLowerCase())
+    (p) => p.slug !== "digiportal"
   );
 
   const platformItems = [
@@ -242,14 +242,6 @@ export function SiteHeader() {
         </Link>
 
         <nav className="hidden md:flex items-center gap-6 mx-auto text-sm">
-          {/* Book Your Demo */}
-          <Link
-            to="/contact"
-            className="font-semibold text-primary hover:text-primary/80 transition-colors whitespace-nowrap"
-          >
-            Book Your Demo
-          </Link>
-
           {/* Platform dropdown */}
           <MegaMenu label="Platform" align="left">
             <div className="grid grid-cols-2 gap-1 w-[520px] max-w-[calc(100vw-3rem)]">
@@ -327,6 +319,14 @@ export function SiteHeader() {
             </div>
           </MegaMenu>
 
+          {/* Features */}
+          <Link
+            to="/features"
+            className="text-muted-foreground hover:text-foreground transition-colors"
+          >
+            Features
+          </Link>
+
           {/* Resources */}
           <Link
             to="/blog"
@@ -385,14 +385,6 @@ export function SiteHeader() {
       {open && (
         <div className="md:hidden border-t bg-background">
           <nav className="flex flex-col p-4 gap-1">
-            <Link
-              to="/contact"
-              onClick={() => setOpen(false)}
-              className="px-3 py-2 rounded-md text-sm font-semibold text-primary hover:bg-muted"
-            >
-              Book Your Demo
-            </Link>
-
             <div className="px-3 py-2 text-sm font-semibold">
               Platform
             </div>
@@ -426,6 +418,14 @@ export function SiteHeader() {
               className="px-3 py-2 rounded-md text-sm hover:bg-muted"
             >
               Industries
+            </Link>
+
+            <Link
+              to="/features"
+              onClick={() => setOpen(false)}
+              className="px-3 py-2 rounded-md text-sm hover:bg-muted"
+            >
+              Features
             </Link>
 
             <Link

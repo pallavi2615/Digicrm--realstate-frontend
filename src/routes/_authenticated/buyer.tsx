@@ -29,7 +29,18 @@ export const Route = defineRoute("/_authenticated/buyer")({
   component: BuyerPortal,
 });
 
-const STEPS = ["Booked", "Documents verified", "Registration", "Handover"];
+const STEPS = ["Token paid", "Agreement", "Move in", "Closed"];
+
+const BUYER_STAGE_ORDER = ["token_paid", "agreement", "move_in", "closed"] as const;
+
+function normalizeBuyerStage(stage: string): string {
+  const legacyStages: Record<string, string> = {
+    booking: "token_paid",
+    registration: "move_in",
+    closed_won: "closed",
+  };
+  return legacyStages[stage] ?? stage;
+}
 
 function BuyerPortal() {
   const qc = useQueryClient();
@@ -74,6 +85,10 @@ function BuyerPortal() {
       {deals.map((deal) => {
         const dealPayments = payments.filter((p) => p.deal_id === deal.id);
         const dealDocs = documents.filter((d) => d.deal_id === deal.id);
+        const normalizedStage = normalizeBuyerStage(deal.stage);
+        const currentStageIndex = BUYER_STAGE_ORDER.indexOf(
+          normalizedStage as (typeof BUYER_STAGE_ORDER)[number],
+        );
         const paid = dealPayments.reduce((s, p) => s + Number(p.paid_amount), 0);
         const total = dealPayments.reduce((s, p) => s + Number(p.amount), 0);
 
@@ -93,10 +108,7 @@ function BuyerPortal() {
               <CardContent className="flex flex-wrap gap-2">
                 {STEPS.map((s, i) => {
                   const done =
-                    i === 0 ||
-                    (i === 1 && deal.doc_status === "Verified") ||
-                    (i === 2 && ["registration", "closed_won"].includes(deal.stage)) ||
-                    (i === 3 && deal.stage === "closed_won");
+                    currentStageIndex >= 0 && currentStageIndex >= i;
                   return (
                     <Badge key={s} variant={done ? "default" : "outline"}>
                       {i + 1}. {s}

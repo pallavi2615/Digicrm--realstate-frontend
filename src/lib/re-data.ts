@@ -1,8 +1,8 @@
 /**
  * Real Estate CRM — shared frontend utilities.
  *
- * Provides currency formatters, WhatsApp link builder, and a typed
- * config fetcher used across the CRM pages.
+ * Provides currency formatters, WhatsApp link builder, a typed config fetcher,
+ * and the client-side property matching score.
  */
 
 export interface ReConfig {
@@ -81,7 +81,7 @@ export const INV_TONE: Record<string, string> = {
 };
 
 // ---------------------------------------------------------------------------
-// MATCH SCORE (client-side helper)
+// MATCH SCORE
 // ---------------------------------------------------------------------------
 export interface MatchReq {
   budget_min?: number | null;
@@ -91,6 +91,14 @@ export interface MatchReq {
   bhk?: number | null;
   size_min?: number | null;
   possession?: string | null;
+  intent?: string | null;
+  segment?: string | null;
+  property_type?: string | null;
+  furnishing?: string | null;
+  occupant_type?: string | null;
+  pets?: string | boolean | null;
+  move_in_date?: string | null;
+  timeline_days?: number | null;
 }
 
 export interface MatchUnit {
@@ -102,7 +110,46 @@ export interface MatchUnit {
   area_sqft?: number | null;
   construction_status?: string | null;
   possession_date?: string | null;
+  property_type?: string | null;
+  listing_type?: string | null;
+  furnishing?: string | null;
+  availability_date?: string | null;
+  allowed_tenant_type?: string | null;
+  allows_pets?: boolean | null;
+  allows_non_veg?: boolean | null;
+  custom_fields?: Record<string, any> | null;
 }
+
+const cleanText = (value: unknown): string =>
+  String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+
+const asBoolean = (value: unknown): boolean | null => {
+  if (typeof value === "boolean") return value;
+  const normalized = cleanText(value);
+  if (["yes", "true", "1", "allowed", "permitted"].includes(normalized)) return true;
+  if (["no", "false", "0", "not allowed", "not permitted"].includes(normalized)) return false;
+  return null;
+};
+
+const sameCategory = (left: unknown, right: unknown): boolean => {
+  const a = cleanText(left);
+  const b = cleanText(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const aliases: Record<string, string[]> = {
+    rent: ["rent", "rental", "lease"],
+    buy: ["buy", "sale", "resale", "purchase"],
+    residential: ["residential", "flat", "apartment", "house", "villa", "builder floor", "pg", "room"],
+    commercial: ["commercial", "office", "shop", "retail", "warehouse"],
+    furnished: ["furnished", "fully furnished"],
+    "semi furnished": ["semi furnished", "semi-furnished"],
+    unfurnished: ["unfurnished", "bare shell"],
+  };
+  for (const values of Object.values(aliases)) {
+    if (values.includes(a) && values.includes(b)) return true;
+  }
+  return false;
+};
 
 export function matchScore(req: MatchReq, unit: MatchUnit) {
   const checks: { label: string; ok: boolean }[] = [];
@@ -115,22 +162,91 @@ export function matchScore(req: MatchReq, unit: MatchUnit) {
     if (ok) score += weight;
   };
 
-  if (req.budget_min || req.budget_max) {
+  const fields = unit.custom_fields ?? {};
+
+  if (req.budget_min != null || req.budget_max != null) {
     const price = Number(unit.price || 0);
-    const minOk = !req.budget_min || price >= req.budget_min;
-    const maxOk = !req.budget_max || price <= req.budget_max;
+    const minOk = req.budget_min == null || price >= req.budget_min;
+    const maxOk = req.budget_max == null || price <= req.budget_max;
     push("Budget", minOk && maxOk, 3);
   }
-  if (req.city) push("City", (unit.city || "").toLowerCase() === req.city.toLowerCase(), 2);
-  if (req.location) push("Location", (unit.location || "").toLowerCase().includes(req.location.toLowerCase()), 1);
-  if (req.bhk) push("BHK", Number(unit.bhk || 0) === req.bhk, 2);
-  if (req.size_min) {
+  if (req.city) push("City", cleanText(unit.city) === cleanText(req.city), 2);
+  if (req.location) {
+    const wanted = cleanText(req.location);
+    const actual = cleanText(unit.location);
+    push("Location", !!actual && (actual.includes(wanted) || wanted.includes(actual)), 1);
+  }
+  if (req.bhk != null) push("BHK", Number(unit.bhk || 0) === req.bhk, 2);
+
+  if (req.size_min != null) {
     const area = Number(unit.super_area || unit.area_sqft || 0);
     push("Size", area >= req.size_min, 1);
   }
+
   if (req.possession) {
-    const have = (unit.construction_status || "").toLowerCase();
-    push("Possession", have.includes(req.possession.toLowerCase()), 1);
+    const wanted = cleanText(req.possession);
+    const construction = cleanText(unit.construction_status);
+    const date = cleanText(unit.possession_date);
+    const ready = ["ready to move", "ready", "completed", "immediate"].includes(wanted)
+      ? ["ready to move", "ready", "completed", "ready possession"].includes(construction)
+      : construction.includes(wanted) || date.includes(wanted);
+    push("Possession", ready, 1);
+  }
+
+  if (req.intent) {
+    const actualIntent = unit.listing_type ?? fields.listing_type ?? fields.intent;
+    if (actualIntent) push("Rent / Buy", sameCategory(req.intent, actualIntent), 3);
+  }
+
+  if (req.segment) {
+    const actualSegment = fields.segment ?? fields.property_segment ?? unit.property_type;
+    if (actualSegment) push("Segment", sameCategory(req.segment, actualSegment), 1);
+  }
+
+  if (req.property_type) {
+    const actualType = unit.property_type ?? fields.property_type;
+    if (actualType) push("Property type", sameCategory(req.property_type, actualType), 2);
+  }
+
+  if (req.furnishing) {
+    const actualFurnishing = unit.furnishing ?? fields.furnishing;
+    if (actualFurnishing) push("Furnishing", sameCategory(req.furnishing, actualFurnishing), 1);
+  }
+
+  if (req.occupant_type) {
+    const allowed = unit.allowed_tenant_type ?? fields.allowed_tenant_type ?? fields.preferred_tenant_type;
+    if (allowed) {
+      const allowedValues = String(allowed).split(/[,;/]/).map(cleanText).filter(Boolean);
+      const wanted = cleanText(req.occupant_type);
+      push("Occupant", allowedValues.includes("any") || allowedValues.includes("all") || allowedValues.includes(wanted), 2);
+    }
+  }
+
+  if (req.pets != null && req.pets !== "") {
+    const allowsPets = asBoolean(unit.allows_pets ?? fields.allows_pets ?? fields.pets_allowed);
+    if (allowsPets !== null) {
+      const needsPets = asBoolean(req.pets) ?? cleanText(req.pets) === "yes";
+      push("Pets", !needsPets || allowsPets, 1);
+    }
+  }
+
+  if (req.move_in_date || req.timeline_days != null) {
+    const availableOn = unit.availability_date ?? unit.possession_date ?? fields.available_from;
+    if (availableOn) {
+      const target = req.move_in_date ? new Date(req.move_in_date) : null;
+      const available = new Date(availableOn);
+      if (!Number.isNaN(available.getTime())) {
+        let withinWindow = true;
+        if (target && !Number.isNaN(target.getTime())) {
+          withinWindow = available.getTime() <= target.getTime();
+        } else if (req.timeline_days != null) {
+          const latest = new Date();
+          latest.setDate(latest.getDate() + req.timeline_days);
+          withinWindow = available.getTime() <= latest.getTime();
+        }
+        push("Move-in", withinWindow, 1);
+      }
+    }
   }
 
   const pct = total ? Math.round((score / total) * 100) : 0;

@@ -26,7 +26,7 @@ export const Route = defineRoute("/_authenticated/realestate/")({
   component: RealEstateDashboard,
 });
 
-function RealEstateDashboard() {
+export function RealEstateDashboard() {
   const { data, isLoading } = useQuery({
     queryKey: ["re-dashboard"],
     queryFn: getDashboard,

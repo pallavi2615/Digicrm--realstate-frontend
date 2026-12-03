@@ -99,7 +99,9 @@ export function useActiveIndustry() {
   const access = useIndustryAccess();
   const { roles } = useAuth();
 
-  const isSuperAdmin = roles.some(isSuperAdminRole);
+  // Keep the role check consistent with useIndustryAccess, which also
+  // recognizes Super Admin from the backend permissions response.
+  const isSuperAdmin = access.unrestricted || roles.some(isSuperAdminRole);
 
   const stored = useSyncExternalStore(
     subscribe,

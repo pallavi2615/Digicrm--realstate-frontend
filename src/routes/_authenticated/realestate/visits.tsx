@@ -1,12 +1,17 @@
 /**
- * VisitFlow — schedule site visits, check in/out, capture feedback.
+ * VisitFlow — schedule, manage and complete Real Estate site visits.
+ * Uses the existing Real Estate API contracts and shared UI components.
  */
 
 import { defineRoute } from "@/lib/router-compat";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@/lib/react-data-client";
 import {
-  Card, CardContent, CardHeader, CardTitle,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,216 +19,725 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  Select, SelectContent, SelectItem,
-  SelectTrigger, SelectValue,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "@/components/ui/select";
 import {
-  Dialog, DialogContent, DialogHeader,
-  DialogTitle, DialogFooter,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
 } from "@/components/ui/dialog";
-import { Plus, MapPin, LogOut, MessageCircle } from "lucide-react";
+import {
+  CalendarDays,
+  CheckCircle2,
+  Clock3,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
+  XCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
-  listSiteVisits, createSiteVisit, checkInVisit,
-  checkOutVisit, submitVisitFeedback, listLeads, listProperties,
+  listSiteVisits,
+  createSiteVisit,
+  updateSiteVisit,
+  checkInVisit,
+  checkOutVisit,
+  submitVisitFeedback,
+  deleteSiteVisit,
+  listLeads,
+  listProperties,
+  type Client,
+  type Property,
+  type SiteVisit,
+  type SiteVisitListParams,
 } from "@/lib/realestate.functions";
-import { useReConfig } from "@/hooks/use-re-config";
 import { waLink } from "@/lib/re-data";
 
 export const Route = defineRoute("/_authenticated/realestate/visits")({
-  head: () => ({ meta: [{ title: "VisitFlow | Real Estate CRM" }] }),
+  head: () => ({ meta: [{ title: "Site Visits | Real Estate CRM" }] }),
   component: VisitsPage,
 });
 
-const emptyForm = { client_id: "", property_id: "", scheduled_at: "", agent_name: "", meeting_point: "" };
+type VisitForm = {
+  client_id: string;
+  property_id: string;
+  scheduled_at: string;
+  agent_name: string;
+  meeting_point: string;
+};
+
+type VisitWithDetails = SiteVisit & {
+  agent_name?: string | null;
+  meeting_point?: string | null;
+  checkin_method?: string | null;
+};
+
+const emptyForm: VisitForm = {
+  client_id: "",
+  property_id: "",
+  scheduled_at: "",
+  agent_name: "",
+  meeting_point: "",
+};
+
+const statusOptions = ["Scheduled", "Arrived", "Completed", "Cancelled", "No Show"];
+
+function toLocalDateTime(value?: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function formatDateTime(value?: string | null) {
+  if (!value) return "Not scheduled";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "Not scheduled"
+    : date.toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+}
+
+function statusVariant(status: string): "default" | "secondary" | "outline" | "destructive" {
+  if (status === "Completed") return "default";
+  if (status === "Cancelled" || status === "No Show") return "destructive";
+  if (status === "Arrived") return "secondary";
+  return "outline";
+}
 
 function VisitsPage() {
   const qc = useQueryClient();
-  const cfg = useReConfig();
-  const [open, setOpen] = useState(false);
-  const [f, setF] = useState<any>(emptyForm);
-  const [fbFor, setFbFor] = useState<any>(null);
-  const [fb, setFb] = useState<any>({ interest: "3", notes: "", next_action: "" });
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [form, setForm] = useState<VisitForm>(emptyForm);
+  const [feedbackVisit, setFeedbackVisit] = useState<VisitWithDetails | null>(null);
+  const [feedback, setFeedback] = useState({
+    interest: "3",
+    notes: "",
+    next_action: "",
+    rejection_reason: "",
+  });
+  const [rescheduleVisit, setRescheduleVisit] = useState<VisitWithDetails | null>(null);
+  const [rescheduleAt, setRescheduleAt] = useState("");
+  const [deleteVisit, setDeleteVisit] = useState<VisitWithDetails | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [saving, setSaving] = useState(false);
 
-  const { data: visits = [] } = useQuery({ queryKey: ["re-visits"], queryFn: () => listSiteVisits() });
-  const { data: leads = [] } = useQuery({ queryKey: ["re-leads"], queryFn: () => listLeads() });
-  const { data: units = [] } = useQuery({ queryKey: ["re-properties"], queryFn: () => listProperties() });
+  // The URL is the source of truth for every listing filter and page setting.
+  const search = searchParams.get("search") ?? "";
+  const statusFilter = searchParams.get("status") ?? "all";
+  const dateFilter = searchParams.get("date") ?? "all";
+  const interestFilter = searchParams.get("interest") ?? "all";
+  const agentFilter = searchParams.get("agent") ?? "all";
+  const page = Math.max(1, Number(searchParams.get("page") ?? "1") || 1);
+  const pageSizeNumber = Number(searchParams.get("page_size") ?? "10");
+  const pageSize = [10, 20, 50].includes(pageSizeNumber) ? pageSizeNumber : 10;
+  const sortByParam = searchParams.get("sort_by") ?? "scheduled_at";
+  const sortOrderParam = searchParams.get("sort_order") ?? "desc";
+  const sortBy = `${sortByParam}_${sortOrderParam}`;
 
-  const create = async () => {
-    if (!f.client_id || !f.scheduled_at) return toast.error("Choose customer and time");
-    try {
-      await createSiteVisit({
-        ...f,
-        client_id: Number(f.client_id),
-        property_id: f.property_id ? Number(f.property_id) : null,
-        scheduled_at: new Date(f.scheduled_at).toISOString(),
-      });
-      toast.success("Site visit scheduled");
-      setOpen(false);
-      setF(emptyForm);
-      qc.invalidateQueries({ queryKey: ["re-visits"] });
-    } catch (e: any) { toast.error(e.message); }
+  const updateUrl = (changes: Record<string, string | null>, resetPage = true, replace = false) => {
+    const next = new URLSearchParams(searchParams);
+    Object.entries(changes).forEach(([key, value]) => {
+      if (value === null || value.trim() === "") next.delete(key);
+      else next.set(key, value);
+    });
+    if (resetPage) next.set("page", "1");
+    setSearchParams(next, { replace });
   };
 
-  const doCheckIn = (v: any) => {
+  const dateBounds = useMemo(() => {
+    const now = new Date();
+    if (dateFilter === "today") {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      return { scheduled_from: start.toISOString(), scheduled_to: end.toISOString() };
+    }
+    if (dateFilter === "past") return { scheduled_to: now.toISOString() };
+    return {};
+  }, [dateFilter]);
+
+  const visitParams: SiteVisitListParams = {
+    page,
+    page_size: pageSize,
+    search: search.trim() || undefined,
+    status: statusFilter === "all" ? undefined : statusFilter,
+    agent_name: agentFilter === "all" ? undefined : agentFilter,
+    interest: interestFilter === "all" ? undefined : Number(interestFilter),
+    ...dateBounds,
+    upcoming_only: dateFilter === "upcoming" ? true : undefined,
+    sort_by: (sortByParam === "scheduled_at" || sortByParam === "created_at" || sortByParam === "interest" || sortByParam === "customer" || sortByParam === "property") ? sortByParam : "scheduled_at",
+    sort_order: sortOrderParam === "asc" ? "asc" : "desc",
+  };
+
+  const visitsQuery = useQuery({
+    queryKey: ["re-visits", visitParams],
+    queryFn: () => listSiteVisits(visitParams),
+  });
+  const leadsQuery = useQuery({
+    queryKey: ["re-leads"],
+    queryFn: () => listLeads(),
+  });
+  const propertiesQuery = useQuery({
+    queryKey: ["re-properties", "site-visits"],
+    queryFn: () => listProperties({ page: 1, page_size: 100 }),
+  });
+
+  const visits = (visitsQuery.data?.items ?? []) as VisitWithDetails[];
+  const visitMeta = visitsQuery.data?.meta;
+  const leads = (leadsQuery.data ?? []) as Client[];
+  const properties = (propertiesQuery.data?.items ?? []) as Property[];
+
+  const leadById = useMemo(() => new Map(leads.map((lead) => [lead.id, lead])), [leads]);
+  const propertyById = useMemo(
+    () => new Map(properties.map((property) => [property.id, property])),
+    [properties],
+  );
+
+  // KPI values reflect the currently loaded server page; aggregate KPI endpoints are not part of this API response.
+  const todayKey = new Date().toDateString();
+  const todayCount = visits.filter(
+    (visit) => visit.scheduled_at && new Date(visit.scheduled_at).toDateString() === todayKey,
+  ).length;
+  const scheduledCount = visits.filter((visit) => visit.status === "Scheduled").length;
+  const arrivedCount = visits.filter((visit) => visit.status === "Arrived").length;
+  const completedCount = visits.filter((visit) => visit.status === "Completed").length;
+
+  const availableAgents = visitMeta?.available_agents ?? [];
+  const totalVisits = visitMeta?.total_items ?? 0;
+  const pageCount = Math.max(1, visitMeta?.total_pages ?? 1);
+  const currentPage = Math.min(page, pageCount);
+  const paginatedVisits = visits;
+  const firstVisibleVisit = totalVisits === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+  const lastVisibleVisit = Math.min(currentPage * pageSize, totalVisits);
+
+  // Keep an invalid page from remaining in a shared URL after data changes.
+  useEffect(() => {
+    if (visitMeta && page > pageCount) {
+      const next = new URLSearchParams(searchParams);
+      next.set("page", String(pageCount));
+      setSearchParams(next, { replace: true });
+    }
+  }, [visitMeta, page, pageCount, searchParams, setSearchParams]);
+
+  const clearVisitFilters = () => {
+    setSearchParams(new URLSearchParams(), { replace: true });
+  };
+
+  const refreshVisits = () => qc.invalidateQueries({ queryKey: ["re-visits"] });
+
+  const schedule = async () => {
+    if (!form.client_id) return toast.error("Select a customer first.");
+    if (!form.scheduled_at) return toast.error("Choose the visit date and time.");
+    if (new Date(form.scheduled_at).getTime() < Date.now() - 60000) {
+      return toast.error("The visit date and time must be in the future.");
+    }
+
+    setSaving(true);
+    try {
+      await createSiteVisit({
+        client_id: Number(form.client_id),
+        property_id: form.property_id ? Number(form.property_id) : null,
+        scheduled_at: new Date(form.scheduled_at).toISOString(),
+        agent_name: form.agent_name.trim() || null,
+        meeting_point: form.meeting_point.trim() || null,
+      } as Partial<SiteVisit>);
+      toast.success("Site visit scheduled.");
+      setScheduleOpen(false);
+      setForm(emptyForm);
+      refreshVisits();
+    } catch (error: any) {
+      toast.error(error?.message || "Could not schedule the site visit.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveReschedule = async () => {
+    if (!rescheduleVisit || !rescheduleAt) return toast.error("Choose a new date and time.");
+    if (new Date(rescheduleAt).getTime() < Date.now() - 60000) {
+      return toast.error("The new date and time must be in the future.");
+    }
+    setSaving(true);
+    try {
+      await updateSiteVisit(rescheduleVisit.id, {
+        scheduled_at: new Date(rescheduleAt).toISOString(),
+      });
+      toast.success("Visit rescheduled.");
+      setRescheduleVisit(null);
+      setRescheduleAt("");
+      refreshVisits();
+    } catch (error: any) {
+      toast.error(error?.message || "Could not reschedule the visit.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const cancelVisit = async (visit: VisitWithDetails) => {
+    if (!window.confirm("Cancel this site visit?")) return;
+    try {
+      await updateSiteVisit(visit.id, { status: "Cancelled" });
+      toast.success("Site visit cancelled.");
+      refreshVisits();
+    } catch (error: any) {
+      toast.error(error?.message || "Could not cancel the visit.");
+    }
+  };
+
+  const confirmDeleteVisit = async () => {
+    if (!deleteVisit) return;
+    setDeleting(true);
+    try {
+      await deleteSiteVisit(deleteVisit.id);
+      toast.success("Site visit permanently deleted.");
+      setDeleteVisit(null);
+      refreshVisits();
+    } catch (error: any) {
+      toast.error(error?.message || "Could not delete the site visit.");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const doCheckIn = (visit: VisitWithDetails) => {
     const save = async (lat?: number, lng?: number) => {
-      await checkInVisit(v.id, lat, lng);
-      toast.success("Checked in");
-      qc.invalidateQueries({ queryKey: ["re-visits"] });
+      try {
+        await checkInVisit(visit.id, lat, lng);
+        toast.success(lat !== undefined ? "GPS check-in recorded." : "Manual check-in recorded.");
+        refreshVisits();
+      } catch (error: any) {
+        toast.error(error?.message || "Could not check in to this visit.");
+      }
     };
-    if (!navigator.geolocation) return save();
+
+    if (!navigator.geolocation) {
+      void save();
+      return;
+    }
     navigator.geolocation.getCurrentPosition(
-      (p) => save(p.coords.latitude, p.coords.longitude),
-      () => save(),
-      { timeout: 8000 }
+      (position) => void save(position.coords.latitude, position.coords.longitude),
+      () => void save(),
+      { timeout: 8000, maximumAge: 30000 },
     );
   };
 
-  const doCheckOut = async (v: any) => {
-    await checkOutVisit(v.id);
-    qc.invalidateQueries({ queryKey: ["re-visits"] });
-  };
-
-  const submitFb = async () => {
-    if (!fbFor) return;
+  const doCheckOut = async (visit: VisitWithDetails) => {
     try {
-      await submitVisitFeedback(fbFor.id, {
-        interest: Number(fb.interest),
-        notes: fb.notes,
-        next_action: fb.next_action,
+      await checkOutVisit(visit.id);
+      toast.success("Check-out recorded.");
+      refreshVisits();
+    } catch (error: any) {
+      toast.error(error?.message || "Could not check out of this visit.");
+    }
+  };
+
+  const openFeedback = (visit: VisitWithDetails) => {
+    setFeedbackVisit(visit);
+    setFeedback({ interest: "3", notes: visit.notes ?? "", next_action: visit.next_action ?? "", rejection_reason: "" });
+  };
+
+  const saveFeedback = async () => {
+    if (!feedbackVisit) return;
+    const interest = Number(feedback.interest);
+    if (!Number.isInteger(interest) || interest < 1 || interest > 5) {
+      return toast.error("Choose an interest rating from 1 to 5.");
+    }
+    if (interest <= 2 && !feedback.rejection_reason.trim()) {
+      return toast.error("Add a reason when the customer is not interested.");
+    }
+
+    setSaving(true);
+    try {
+      await submitVisitFeedback(feedbackVisit.id, {
+        interest,
+        notes: feedback.notes.trim() || null,
+        next_action: feedback.next_action.trim() || null,
+        feedback: feedback.rejection_reason.trim()
+          ? { rejection_reason: feedback.rejection_reason.trim() }
+          : {},
       });
-      toast.success("Feedback saved");
-      setFbFor(null);
-      qc.invalidateQueries({ queryKey: ["re-visits"] });
-    } catch (e: any) { toast.error(e.message); }
+      toast.success("Visit feedback saved and visit marked completed.");
+      setFeedbackVisit(null);
+      refreshVisits();
+    } catch (error: any) {
+      toast.error(error?.message || "Could not save visit feedback.");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const remind = (v: any) => {
-    const lead = leads.find((l: any) => l.id === v.client_id);
-    const when = v.scheduled_at ? new Date(v.scheduled_at).toLocaleString("en-IN") : "";
-    window.open(waLink(
-      lead?.whatsapp || lead?.phone,
-      `Hi ${lead?.full_name?.split(" ")[0] ?? ""}, reminder for your site visit on ${when}.`
-    ), "_blank");
+  const sendReminder = (visit: VisitWithDetails) => {
+    const lead = leadById.get(visit.client_id ?? -1);
+    const phone = lead?.whatsapp || lead?.phone;
+    if (!phone) return toast.error("This customer has no phone or WhatsApp number.");
+    const firstName = lead?.full_name?.trim().split(/\s+/)[0] || "there";
+    const when = formatDateTime(visit.scheduled_at);
+    const property = propertyById.get(visit.property_id ?? -1);
+    const propertyText = property?.title ? ` for ${property.title}` : "";
+    window.open(
+      waLink(phone, `Hi ${firstName}, this is a reminder for your property visit${propertyText} on ${when}. Please let us know if you need to reschedule.`),
+      "_blank",
+      "noopener,noreferrer",
+    );
   };
 
-  const today = new Date().toDateString();
+  const isLoading = visitsQuery.isLoading || leadsQuery.isLoading || propertiesQuery.isLoading;
+  const hasError = visitsQuery.isError || leadsQuery.isError || propertiesQuery.isError;
+
   return (
-    <div className="p-4 md:p-6 space-y-4">
-      <div className="grid gap-3 grid-cols-2 md:grid-cols-4">
+    <div className="p-4 md:p-6 space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold">Site Visits</h1>
+          <p className="text-sm text-muted-foreground">Schedule property tours, coordinate agents and capture customer feedback.</p>
+        </div>
+        <Button onClick={() => { setForm(emptyForm); setScheduleOpen(true); }}>
+          <Plus className="h-4 w-4 mr-2" />Schedule visit
+        </Button>
+      </div>
+
+      <div className="grid gap-3 grid-cols-2 xl:grid-cols-4">
         {[
-          ["Today", visits.filter((v: any) => v.scheduled_at && new Date(v.scheduled_at).toDateString() === today).length],
-          ["Scheduled", visits.filter((v: any) => v.status === "Scheduled").length],
-          ["Completed", visits.filter((v: any) => v.status === "Completed").length],
-          ["No-shows", visits.filter((v: any) => v.status === "No Show").length],
-        ].map(([k, v]) => (
-          <Card key={k as string}>
-            <CardContent className="p-4">
-              <div className="text-xs text-muted-foreground">{k}</div>
-              <div className="text-2xl font-bold">{v as number}</div>
+          { label: "Today (this page)", value: todayCount, icon: CalendarDays },
+          { label: "Scheduled (this page)", value: scheduledCount, icon: Clock3 },
+          { label: "In progress (this page)", value: arrivedCount, icon: MapPin },
+          { label: "Completed (this page)", value: completedCount, icon: CheckCircle2 },
+        ].map(({ label, value, icon: Icon }) => (
+          <Card key={label}>
+            <CardContent className="p-4 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs text-muted-foreground">{label}</p>
+                <p className="text-2xl font-semibold tabular-nums">{value}</p>
+              </div>
+              <div className="rounded-md bg-muted p-2"><Icon className="h-5 w-5 text-muted-foreground" /></div>
             </CardContent>
           </Card>
         ))}
       </div>
 
-      <div className="flex">
-        <Button className="ml-auto" onClick={() => setOpen(true)}>
-          <Plus className="h-4 w-4 mr-1" />Schedule visit
-        </Button>
-      </div>
-
       <Card>
-        <CardHeader className="pb-2"><CardTitle className="text-base">All visits</CardTitle></CardHeader>
-        <CardContent className="space-y-2">
-          {!visits.length && <div className="text-sm text-muted-foreground">No site visits yet</div>}
-          {[...visits].reverse().map((v: any) => {
-            const lead = leads.find((l: any) => l.id === v.client_id);
-            const unit = units.find((u: any) => u.id === v.property_id);
+        <CardHeader className="pb-3">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div>
+              <CardTitle className="text-base">Visit schedule</CardTitle>
+              <p className="text-xs text-muted-foreground mt-1">Track appointments, attendance and post-visit outcomes.</p>
+            </div>
+            <div className="flex flex-col gap-2 w-full md:max-w-4xl">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative min-w-0 sm:flex-1">
+                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input value={search} onChange={(event) => updateUrl({ search: event.target.value }, true, true)} placeholder="Search customer, property, agent, reason" className="pl-9" />
+                </div>
+                <Select value={statusFilter} onValueChange={(value) => updateUrl({ status: value === "all" ? null : value })}>
+                  <SelectTrigger className="sm:w-40"><SelectValue placeholder="All statuses" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All statuses</SelectItem>
+                    {statusOptions.map((status) => <SelectItem key={status} value={status}>{status}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={dateFilter} onValueChange={(value) => updateUrl({ date: value === "all" ? null : value })}>
+                  <SelectTrigger className="sm:w-36"><SelectValue placeholder="Any date" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Any date</SelectItem>
+                    <SelectItem value="today">Today</SelectItem>
+                    <SelectItem value="upcoming">Upcoming</SelectItem>
+                    <SelectItem value="past">Past visits</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Select value={agentFilter} onValueChange={(value) => updateUrl({ agent: value === "all" ? null : value })}>
+                  <SelectTrigger className="sm:w-44"><SelectValue placeholder="All agents" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All agents</SelectItem>
+                    {availableAgents.map((agent) => <SelectItem key={agent} value={agent}>{agent}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={interestFilter} onValueChange={(value) => updateUrl({ interest: value === "all" ? null : value })}>
+                  <SelectTrigger className="sm:w-40"><SelectValue placeholder="Any rating" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Any rating</SelectItem>
+                    {[5, 4, 3, 2, 1].map((rating) => <SelectItem key={rating} value={String(rating)}>{rating} / 5 interest</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={sortBy} onValueChange={(value) => { const sort_order = value.endsWith("_asc") ? "asc" : "desc"; const sort_by = value.slice(0, -(sort_order.length + 1)); updateUrl({ sort_by, sort_order }); }}>
+                  <SelectTrigger className="sm:w-48"><SelectValue placeholder="Sort visits" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="scheduled_at_desc">Scheduled: newest first</SelectItem>
+                    <SelectItem value="scheduled_at_asc">Scheduled: oldest first</SelectItem>
+                    <SelectItem value="created_at_desc">Created: newest first</SelectItem>
+                    <SelectItem value="created_at_asc">Created: oldest first</SelectItem>
+                    <SelectItem value="interest_desc">Interest: highest first</SelectItem>
+                    <SelectItem value="interest_asc">Interest: lowest first</SelectItem>
+                    <SelectItem value="customer_asc">Customer: A–Z</SelectItem>
+                    <SelectItem value="customer_desc">Customer: Z–A</SelectItem>
+                    <SelectItem value="property_asc">Property: A–Z</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button type="button" variant="ghost" onClick={clearVisitFilters}>Clear filters</Button>
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {isLoading && <p className="text-sm text-muted-foreground py-6 text-center">Loading site visits…</p>}
+          {!isLoading && hasError && (
+            <div className="py-6 text-center space-y-2">
+              <p className="text-sm text-destructive">Could not load all site visit information.</p>
+              <Button size="sm" variant="outline" onClick={() => { visitsQuery.refetch(); leadsQuery.refetch(); propertiesQuery.refetch(); }}>
+                <RefreshCw className="h-4 w-4 mr-2" />Try again
+              </Button>
+            </div>
+          )}
+          {!isLoading && !hasError && totalVisits === 0 && (
+            <div className="py-10 text-center space-y-2">
+              <CalendarDays className="h-8 w-8 mx-auto text-muted-foreground" />
+              <p className="text-sm font-medium">No visits found</p>
+              <p className="text-xs text-muted-foreground">Schedule a visit or adjust your search and status filters.</p>
+            </div>
+          )}
+
+          {!isLoading && !hasError && paginatedVisits.map((visit) => {
+            const lead = leadById.get(visit.client_id ?? -1);
+            const property = propertyById.get(visit.property_id ?? -1);
+            const canManageScheduled = visit.status === "Scheduled" && !visit.checkin_at;
+            const canCheckIn = visit.status === "Scheduled" && !visit.checkin_at;
+            const canCheckOut = Boolean(visit.checkin_at && !visit.checkout_at && visit.status !== "Completed");
+            const canFeedback = Boolean(visit.checkout_at && visit.status !== "Completed" && visit.status !== "Cancelled");
+
             return (
-              <div key={v.id} className="border rounded-md p-3 flex flex-wrap gap-3 items-start">
-                <div className="min-w-45">
-                  <div className="font-medium">{lead?.full_name ?? "—"}</div>
-                  <div className="text-xs text-muted-foreground">{unit?.title ?? "—"}</div>
-                </div>
-                <div className="text-xs">
-                  <div>{v.scheduled_at ? new Date(v.scheduled_at).toLocaleString("en-IN") : "—"}</div>
-                  {v.checkin_at && <div className="text-muted-foreground">In {new Date(v.checkin_at).toLocaleTimeString()}</div>}
-                  {v.checkout_at && <div className="text-muted-foreground">Out {new Date(v.checkout_at).toLocaleTimeString()}</div>}
-                </div>
-                <Badge variant="outline">{v.status}</Badge>
-                <div className="flex gap-1 ml-auto">
-                  <Button size="sm" variant="ghost" onClick={() => remind(v)}>
-                    <MessageCircle className="h-3 w-3 mr-1" />Remind
-                  </Button>
-                  {!v.checkin_at && (
-                    <Button size="sm" variant="outline" onClick={() => doCheckIn(v)}>
-                      <MapPin className="h-3 w-3 mr-1" />Check in
+              <div key={visit.id} className="rounded-lg border p-3 md:p-4 space-y-3">
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium">{lead?.full_name || "Customer not available"}</p>
+                      <Badge variant={statusVariant(visit.status)}>{visit.status}</Badge>
+                      {visit.interest != null && <Badge variant="outline">Interest {visit.interest}/5</Badge>}
+                    </div>
+                    <p className="text-sm text-muted-foreground">{lead?.phone || lead?.email || "No customer contact"}</p>
+                    <p className="text-sm">{property?.title || "No property linked"}{property?.location ? ` · ${property.location}` : ""}{property?.city ? `, ${property.city}` : ""}</p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground pt-1">
+                      <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" />{formatDateTime(visit.scheduled_at)}</span>
+                      {visit.agent_name && <span>Agent: {visit.agent_name}</span>}
+                      {visit.meeting_point && <span>Meeting point: {visit.meeting_point}</span>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1 lg:justify-end">
+                    {visit.status === "Scheduled" && (
+                      <Button size="sm" variant="ghost" onClick={() => sendReminder(visit)}>
+                        <MessageCircle className="h-3.5 w-3.5 mr-1" />Remind
+                      </Button>
+                    )}
+                    {canManageScheduled && (
+                      <Button size="sm" variant="outline" onClick={() => { setRescheduleVisit(visit); setRescheduleAt(toLocalDateTime(visit.scheduled_at)); }}>
+                        <RefreshCw className="h-3.5 w-3.5 mr-1" />Reschedule
+                      </Button>
+                    )}
+                    {canCheckIn && (
+                      <Button size="sm" variant="outline" onClick={() => doCheckIn(visit)}>
+                        <MapPin className="h-3.5 w-3.5 mr-1" />Check in
+                      </Button>
+                    )}
+                    {canCheckOut && (
+                      <Button size="sm" variant="outline" onClick={() => doCheckOut(visit)}>
+                        <LogOut className="h-3.5 w-3.5 mr-1" />Check out
+                      </Button>
+                    )}
+                    {canFeedback && <Button size="sm" onClick={() => openFeedback(visit)}>Add feedback</Button>}
+                    {canManageScheduled && (
+                      <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => cancelVisit(visit)}>
+                        <XCircle className="h-3.5 w-3.5 mr-1" />Cancel
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive hover:text-destructive"
+                      onClick={() => setDeleteVisit(visit)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 mr-1" />Delete
                     </Button>
-                  )}
-                  {v.checkin_at && !v.checkout_at && (
-                    <Button size="sm" variant="outline" onClick={() => doCheckOut(v)}>
-                      <LogOut className="h-3 w-3 mr-1" />Check out
-                    </Button>
-                  )}
-                  <Button size="sm" onClick={() => { setFbFor(v); setFb({ interest: "3", notes: "", next_action: "" }); }}>
-                    Feedback
-                  </Button>
+                  </div>
                 </div>
-                {v.interest && <Badge variant="outline">Interest {v.interest}/5</Badge>}
+                {(visit.checkin_at || visit.checkout_at || visit.notes || visit.next_action || visit.feedback?.rejection_reason) && (
+                  <div className="border-t pt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+                    {visit.checkin_at && <span>Checked in: {formatDateTime(visit.checkin_at)}{visit.checkin_method ? ` (${visit.checkin_method})` : ""}</span>}
+                    {visit.checkout_at && <span>Checked out: {formatDateTime(visit.checkout_at)}</span>}
+                    {visit.feedback?.rejection_reason && <span className="max-w-full">Reason: {String(visit.feedback.rejection_reason)}</span>}
+                    {visit.next_action && <span>Next: {visit.next_action}</span>}
+                    {visit.notes && <span className="max-w-full">Notes: {visit.notes}</span>}
+                  </div>
+                )}
               </div>
             );
           })}
+          {!isLoading && !hasError && totalVisits > 0 && (
+            <div className="flex flex-col gap-3 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                <span>Showing {firstVisibleVisit}–{lastVisibleVisit} of {totalVisits} visits</span>
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="visit-page-size" className="text-xs text-muted-foreground">Rows per page</Label>
+                  <Select value={String(pageSize)} onValueChange={(value) => updateUrl({ page_size: value })}>
+                    <SelectTrigger id="visit-page-size" className="h-8 w-20"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="10">10</SelectItem>
+                      <SelectItem value="20">20</SelectItem>
+                      <SelectItem value="50">50</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 sm:justify-end">
+                <span className="text-xs text-muted-foreground">Page {currentPage} of {pageCount}</span>
+                <Button type="button" size="sm" variant="outline" onClick={() => updateUrl({ page: String(Math.max(1, currentPage - 1)) }, false)} disabled={currentPage <= 1}>
+                  <ChevronLeft className="h-4 w-4 mr-1" />Previous
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => updateUrl({ page: String(Math.min(pageCount, currentPage + 1)) }, false)} disabled={currentPage >= pageCount}>
+                  Next<ChevronRight className="h-4 w-4 ml-1" />
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Schedule site visit</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <Select value={f.client_id} onValueChange={(v) => setF({ ...f, client_id: v })}>
-              <SelectTrigger><SelectValue placeholder="Customer" /></SelectTrigger>
-              <SelectContent>
-                {leads.map((l: any) => <SelectItem key={l.id} value={String(l.id)}>{l.full_name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={f.property_id} onValueChange={(v) => setF({ ...f, property_id: v })}>
-              <SelectTrigger><SelectValue placeholder="Property / unit" /></SelectTrigger>
-              <SelectContent>
-                {units.map((u: any) => <SelectItem key={u.id} value={String(u.id)}>{u.title}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <div className="space-y-1">
-              <Label className="text-xs">Date & time</Label>
-              <Input type="datetime-local" value={f.scheduled_at} onChange={(e) => setF({ ...f, scheduled_at: e.target.value })} />
-            </div>
-            <Input placeholder="Salesperson" value={f.agent_name} onChange={(e) => setF({ ...f, agent_name: e.target.value })} />
-            <Input placeholder="Meeting point" value={f.meeting_point} onChange={(e) => setF({ ...f, meeting_point: e.target.value })} />
-          </div>
-          <DialogFooter><Button onClick={create}>Schedule</Button></DialogFooter>
+      <Dialog open={Boolean(deleteVisit)} onOpenChange={(open) => { if (!open && !deleting) setDeleteVisit(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete site visit?</DialogTitle>
+            <DialogDescription>
+              This will permanently delete this site visit record
+              {deleteVisit?.scheduled_at ? ` scheduled for ${formatDateTime(deleteVisit.scheduled_at)}` : ""}.
+              This action cannot be undone. If you only want to stop the appointment, use Cancel instead.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteVisit(null)} disabled={deleting}>Keep visit</Button>
+            <Button variant="destructive" onClick={confirmDeleteVisit} disabled={deleting}>
+              {deleting ? "Deleting…" : "Delete permanently"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!fbFor} onOpenChange={(o) => !o && setFbFor(null)}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>Visit feedback</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <Label className="text-xs">Interest (1-5)</Label>
-              <Select value={fb.interest} onValueChange={(v) => setFb({ ...fb, interest: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{["1", "2", "3", "4", "5"].map((x) => <SelectItem key={x} value={x}>{x}</SelectItem>)}</SelectContent>
+      <Dialog open={scheduleOpen} onOpenChange={setScheduleOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Schedule a site visit</DialogTitle>
+            <DialogDescription>Choose the customer, property and appointment details.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label>Customer <span className="text-destructive">*</span></Label>
+              <Select value={form.client_id} onValueChange={(value) => setForm({ ...form, client_id: value })}>
+                <SelectTrigger><SelectValue placeholder="Select a customer" /></SelectTrigger>
+                <SelectContent>
+                  {leads.map((lead) => <SelectItem key={lead.id} value={String(lead.id)}>{lead.full_name}{lead.phone ? ` · ${lead.phone}` : ""}</SelectItem>)}
+                </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Next action</Label>
-              <Input value={fb.next_action} onChange={(e) => setFb({ ...fb, next_action: e.target.value })} />
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label>Property</Label>
+              <Select value={form.property_id || "none"} onValueChange={(value) => setForm({ ...form, property_id: value === "none" ? "" : value })}>
+                <SelectTrigger><SelectValue placeholder="Select a property (optional)" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No property selected</SelectItem>
+                  {properties.map((property) => <SelectItem key={property.id} value={String(property.id)}>{property.title}{property.city ? ` · ${property.city}` : ""}</SelectItem>)}
+                </SelectContent>
+              </Select>
             </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Notes</Label>
-              <Textarea rows={3} value={fb.notes} onChange={(e) => setFb({ ...fb, notes: e.target.value })} />
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label>Date and time <span className="text-destructive">*</span></Label>
+              <Input type="datetime-local" value={form.scheduled_at} onChange={(event) => setForm({ ...form, scheduled_at: event.target.value })} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Assigned agent</Label>
+              <Input placeholder="Agent name" value={form.agent_name} onChange={(event) => setForm({ ...form, agent_name: event.target.value })} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Meeting point</Label>
+              <Input placeholder="Property gate, office…" value={form.meeting_point} onChange={(event) => setForm({ ...form, meeting_point: event.target.value })} />
             </div>
           </div>
-          <DialogFooter><Button onClick={submitFb}>Save</Button></DialogFooter>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setScheduleOpen(false)}>Cancel</Button>
+            <Button onClick={schedule} disabled={saving || !form.client_id || !form.scheduled_at}>{saving ? "Scheduling…" : "Schedule visit"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(rescheduleVisit)} onOpenChange={(open) => { if (!open) setRescheduleVisit(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Reschedule visit</DialogTitle>
+            <DialogDescription>{rescheduleVisit ? `Update the appointment for ${leadById.get(rescheduleVisit.client_id ?? -1)?.full_name || "this customer"}.` : "Choose a new appointment time."}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label>New date and time</Label>
+            <Input type="datetime-local" value={rescheduleAt} onChange={(event) => setRescheduleAt(event.target.value)} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRescheduleVisit(null)}>Cancel</Button>
+            <Button onClick={saveReschedule} disabled={saving || !rescheduleAt}>{saving ? "Saving…" : "Save new time"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(feedbackVisit)} onOpenChange={(open) => { if (!open) setFeedbackVisit(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Visit feedback</DialogTitle>
+            <DialogDescription>Record the customer's response and the next follow-up action.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Customer interest</Label>
+              <Select value={feedback.interest} onValueChange={(value) => setFeedback({ ...feedback, interest: value })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {["1", "2", "3", "4", "5"].map((value) => <SelectItem key={value} value={value}>{value} / 5{value === "1" ? " · Not interested" : value === "5" ? " · Very interested" : ""}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            {Number(feedback.interest) <= 2 && (
+              <div className="space-y-1.5">
+                <Label>Reason for low interest <span className="text-destructive">*</span></Label>
+                <Input value={feedback.rejection_reason} onChange={(event) => setFeedback({ ...feedback, rejection_reason: event.target.value })} placeholder="Price, location, layout, condition…" />
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label>Next action</Label>
+              <Input value={feedback.next_action} onChange={(event) => setFeedback({ ...feedback, next_action: event.target.value })} placeholder="Call tomorrow, share alternatives…" />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Visit notes</Label>
+              <Textarea rows={3} value={feedback.notes} onChange={(event) => setFeedback({ ...feedback, notes: event.target.value })} placeholder="Customer comments, property observations…" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setFeedbackVisit(null)}>Cancel</Button>
+            <Button onClick={saveFeedback} disabled={saving}>{saving ? "Saving…" : "Save feedback"}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

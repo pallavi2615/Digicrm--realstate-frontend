@@ -42,6 +42,7 @@ export function mergePack(base: IndustryPack, row?: Partial<PackOverride> | null
     ...base,
     name: row.name || base.name,
     tagline: row.tagline || base.tagline,
+    groupGradient: row.gradient || base.groupGradient,
     recordLabel: row.record_label || base.recordLabel,
     recordLabelPlural: row.record_label_plural || base.recordLabelPlural,
     partyLabel: row.party_label || base.partyLabel,

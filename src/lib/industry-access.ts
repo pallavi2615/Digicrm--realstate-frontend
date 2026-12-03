@@ -23,23 +23,21 @@ export const ROUTE_GROUP: Record<string, string> = {
 };
 
 /**
- * CRM route -> industry key returned by the backend in
+ * CRM route -> exact industry key returned by the backend in
  * GET /auth/my-permissions (`industries`, resolved from the user's tenant_id).
- *
- * Confirmed from auth.tsx: it_company, real_estate, coaching.
- * ⚠ The rest are best guesses — match them with `Industry.key` in your DB.
+ * Values below are matched against the active Industry.key records in PostgreSQL.
  */
 export const INDUSTRY_KEY_BY_ROUTE: Record<string, string> = {
   "/it": "it_company",
   "/realestate": "real_estate",
   "/coaching": "coaching",
   "/fintech": "fintech",
-  "/productsales": "product_sales",
-  "/industry/healthcare-clinics": "healthcare",
-  "/industry/education": "education",
+  "/productsales": "consumer_goods",
+  "/industry/healthcare-clinics": "clinics",
+  "/industry/education": "higher_education",
   "/industry/insurance": "insurance",
   "/industry/automotive": "automotive",
-  "/industry/travel": "travel",
+  "/industry/travel": "travel_hospitality",
   "/industry/manufacturing": "manufacturing",
 };
 

@@ -73,6 +73,7 @@
 // import { GlobalSearch } from "@/components/global-search";
 // import { Link } from "@/lib/router-compat";
 // import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
 
 // export const Route = defineRoute("/_authenticated/dashboard")({
 //   head: () => ({
@@ -3240,7 +3241,7 @@ import {
   Users, TrendingUp, Target, FileText, CheckCircle2, Coins, Award,
   ArrowUpRight, ArrowDownRight, GripVertical, EyeOff, Eye, RotateCcw,
   Settings2, Handshake, PieChart as PieChartIcon, Filter, Landmark,
-  Sparkles, CheckSquare, ChevronRight, CalendarDays, Lightbulb, Globe,
+  Sparkles, CheckSquare, ChevronRight, CalendarDays, Lightbulb, Globe, Building2, ExternalLink,
 } from "lucide-react";
 
 import {
@@ -3268,8 +3269,224 @@ export const Route = defineRoute("/_authenticated/dashboard")({
   head: () => ({
     meta: [{ title: "Dashboard — DigiCRM AI" }],
   }),
-  component: Dashboard,
+  component: DashboardRouter,
 });
+
+
+/* =========================================================
+   INDUSTRY DASHBOARD ROUTER
+   The existing Fintech Dashboard component below is intentionally
+   preserved. Only the shared route chooses which dashboard to render.
+========================================================= */
+
+function normalizeDashboardIndustry(value: unknown): string {
+  return typeof value === "string"
+    ? value.trim().toLowerCase().replace(/[\s-]+/g, "_")
+    : "";
+}
+
+function getStoredDashboardIndustry(): string {
+  try {
+    const active = normalizeDashboardIndustry(localStorage.getItem("active_industry"));
+    if (active) return active;
+
+    const permissionsRaw = localStorage.getItem("permissions");
+    if (permissionsRaw) {
+      const permissions = JSON.parse(permissionsRaw);
+      const industries = Array.isArray(permissions?.industries) ? permissions.industries : [];
+      const resolved = normalizeDashboardIndustry(industries[0]);
+      if (resolved) return resolved;
+    }
+
+    const tenantRaw = localStorage.getItem("tenant");
+    if (tenantRaw) {
+      const tenant = JSON.parse(tenantRaw);
+      const resolved = normalizeDashboardIndustry(tenant?.industry_key ?? tenant?.industry);
+      if (resolved) return resolved;
+    }
+  } catch (error) {
+    console.error("Unable to read stored dashboard industry:", error);
+  }
+  return "";
+}
+
+type PlatformStats = {
+  clients?: { total?: number; active?: number };
+  users?: { total?: number };
+  leads?: { total?: number };
+  proposals?: { total?: number; accepted?: number };
+  revenue?: { total?: number };
+};
+// replace with actual site URL
+function ViewSiteButton() {
+  return (
+    <Button asChild variant="outline" className="gap-2 shrink-0">
+      <a href="http://localhost:5173/"> 
+        <ExternalLink className="h-4 w-4" />
+        View Site
+      </a>
+    </Button>
+  );
+}
+
+function PlatformAdminDashboard() {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["superadmin", "platform-dashboard-stats"],
+    queryFn: () => apiFetch<PlatformStats>("/api/v1/superadmin/stats"),
+  });
+
+  const metrics = [
+    { label: "Total tenants", value: data?.clients?.total ?? 0, icon: Building2 },
+    { label: "Active tenants", value: data?.clients?.active ?? 0, icon: CheckCircle2 },
+    { label: "Total users", value: data?.users?.total ?? 0, icon: Users },
+    { label: "Total leads", value: data?.leads?.total ?? 0, icon: Target },
+    { label: "Total proposals", value: data?.proposals?.total ?? 0, icon: FileText },
+    { label: "Accepted proposals", value: data?.proposals?.accepted ?? 0, icon: Award },
+  ];
+
+  const revenue = Number(data?.revenue?.total ?? 0);
+  const formattedRevenue = new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(revenue);
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold">Platform Admin Dashboard</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Platform-wide overview across all industries and tenants.
+          </p>
+        </div>
+        <ViewSiteButton />
+      </div>
+
+      {error && !isLoading && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+          {error instanceof Error ? error.message : "Unable to load platform statistics."}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {metrics.map(({ label, value, icon: Icon }) => (
+          <Card key={label}>
+            <CardContent className="flex items-start justify-between p-5">
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{label}</p>
+                <p className="mt-2 text-2xl font-bold">
+                  {isLoading ? "—" : Number(value).toLocaleString("en-IN")}
+                </p>
+              </div>
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <Icon className="h-5 w-5" />
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+        <Card>
+          <CardContent className="flex items-start justify-between p-5">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Accepted proposal value</p>
+              <p className="mt-2 text-2xl font-bold">{isLoading ? "—" : formattedRevenue}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Across all tenants</p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Coins className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Platform overview</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <p className="text-sm text-muted-foreground">
+            These figures are aggregated by the Superadmin API across the platform. The industry selector can be used to navigate into an individual industry workspace; it does not determine the Superadmin dashboard.
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function DashboardRouter() {
+  const { roles } = useAuth();
+  const isSuperAdmin = roles.some((role) => {
+    const normalized = String(role).toLowerCase().trim().replace(/[\s-]+/g, "_");
+    return normalized === "super_admin" || normalized === "superadmin";
+  });
+
+  const [industry, setIndustry] = useState<string>("");
+  const [isResolvingIndustry, setIsResolvingIndustry] = useState(!isSuperAdmin);
+
+  useEffect(() => {
+    if (isSuperAdmin) {
+      setIsResolvingIndustry(false);
+      return;
+    }
+
+    let mounted = true;
+
+    const resolveIndustry = async () => {
+      // Use the same authenticated tenant endpoint as the application sidebar.
+      // This avoids relying on a permissions/localStorage field that may be
+      // absent or use a different industry key for some tenant types.
+      try {
+        const tenant = await apiFetch<{ industry?: string | null; industry_key?: string | null }>("/api/v1/tenant/me");
+        const tenantIndustry = normalizeDashboardIndustry(tenant?.industry_key ?? tenant?.industry);
+        if (tenantIndustry) {
+          if (mounted) setIndustry(tenantIndustry);
+          return;
+        }
+      } catch (error) {
+        console.error("Unable to load tenant industry for dashboard:", error);
+      }
+
+      const storedIndustry = getStoredDashboardIndustry();
+      if (mounted) setIndustry(storedIndustry);
+    };
+
+    resolveIndustry().finally(() => {
+      if (mounted) setIsResolvingIndustry(false);
+    });
+
+    return () => {
+      mounted = false;
+    };
+  }, [isSuperAdmin]);
+
+  if (isSuperAdmin) {
+    return <PlatformAdminDashboard />;
+  }
+
+  if (isResolvingIndustry) {
+    return <div className="p-8 text-center text-sm text-muted-foreground">Loading your workspace dashboard...</div>;
+  }
+
+  if (["real_estate", "realestate", "real_estate_crm", "real_estate_workspace"].includes(industry)) {
+    return <RealEstateDashboard />;
+  }
+
+  if (["fintech", "financial_services", "finance", "loan_dsa", "loan_dsa_crm", "fintech_crm", "fintech_dsa"].includes(industry)) {
+    return <Dashboard />;
+  }
+
+  return (
+    <div className="p-8">
+      <div className="mx-auto max-w-xl rounded-xl border border-border bg-card p-6 text-center">
+        <h1 className="text-xl font-semibold">Dashboard unavailable</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          We couldn't identify a supported industry for this workspace. Please check the industry assigned to this tenant.
+        </p>
+        <p className="mt-2 text-xs text-muted-foreground">Detected industry: {industry || "not provided"}</p>
+      </div>
+    </div>
+  );
+}
 
 /* =========================================================
    TYPES
@@ -3957,6 +4174,7 @@ function Dashboard() {
          </div>
 
          <div className="flex items-center gap-2 flex-wrap xl:justify-end">
+          <ViewSiteButton />
           {editing && hidden.length > 0 && <Button variant="outline" onClick={showAll} className="gap-2 rounded-xl border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"><Eye className="h-4 w-4" /> Show all ({hidden.length})</Button>}
           {editing && <Button variant="outline" onClick={resetLayout} className="gap-2 rounded-xl border-violet-500/40 text-violet-600 dark:text-violet-400 hover:bg-violet-500/10"><RotateCcw className="h-4 w-4" /> Reset</Button>}
           <Button onClick={() => setEditing(!editing)} className="gap-2 rounded-xl bg-blue-600 text-white hover:bg-blue-500 shadow-md shadow-blue-600/20"><Settings2 className="h-4 w-4" /> {editing ? "Done" : "Customize"}</Button>
@@ -4203,6 +4421,178 @@ function Dashboard() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+/* =========================================================
+   REAL ESTATE DASHBOARD
+   Uses the same KPI card and panel primitives as the unchanged Fintech
+   dashboard, but reads only the Real Estate dashboard endpoint and metrics.
+========================================================= */
+
+type RealEstateDashboardData = {
+  active_listings: number;
+  total_listings: number;
+  total_clients: number;
+  kyc_verified: number;
+  deals_won: number;
+  total_deals: number;
+  gmv_closed: number;
+  site_visits: number;
+  visit_to_close_pct: number;
+  avg_ticket_size: number;
+  kyc_verified_pct: number;
+  listings_by_status: Record<string, number>;
+  inventory_by_type: Record<string, number>;
+  deals_by_stage: Record<string, number>;
+};
+
+function RealEstateDashboard() {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["realestate-dashboard"],
+    queryFn: () => apiFetch<RealEstateDashboardData>("/api/v1/realestate/dashboard"),
+  });
+  const { format, formatCompact } = useCurrency();
+
+  const money = (value: number | null | undefined) => format(value ?? 0);
+  const compactMoney = (value: number | null | undefined) =>
+    formatCompact(value ?? 0).replace(/\.0(?=[a-zA-Z]|$)/, "");
+
+  if (isLoading) {
+    return <div className="p-8 text-center text-sm text-muted-foreground">Loading Real Estate dashboard...</div>;
+  }
+
+  if (isError || !data) {
+    return (
+      <div className="p-6">
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4">
+          <p className="text-sm text-red-500">Failed to load Real Estate dashboard statistics. Please check your backend/API connection.</p>
+        </div>
+      </div>
+    );
+  }
+
+  const activeDeals = Math.max(0, data.total_deals - data.deals_won);
+  const statusRows = Object.entries(data.listings_by_status ?? {}).map(([name, value]) => ({ name, value: numberValue(value) }));
+  const inventoryRows = Object.entries(data.inventory_by_type ?? {}).map(([name, value]) => ({ name, value: numberValue(value) }));
+  const dealRows = Object.entries(data.deals_by_stage ?? {}).map(([name, value]) => ({ name, value: numberValue(value) }));
+  const maxStatus = Math.max(1, ...statusRows.map((item) => item.value));
+  const maxInventory = Math.max(1, ...inventoryRows.map((item) => item.value));
+  const maxDeals = Math.max(1, ...dealRows.map((item) => item.value));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="h-14 w-14 rounded-2xl bg-blue-500/10 text-blue-500 border border-blue-500/20 flex items-center justify-center">
+            <Handshake className="h-6 w-6" />
+          </div>
+          <div>
+            <div className="flex items-center gap-3">
+              <h1 className="text-3xl font-bold leading-tight" style={{ fontFamily: "var(--font-display)" }}>Real Estate CRM Dashboard</h1>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />Live
+              </span>
+            </div>
+            <p className="text-muted-foreground text-sm mt-1">Properties, clients, deals and site visits at a glance.</p>
+          </div>
+        </div>
+        <ViewSiteButton />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        <KpiCard title="Total Properties" value={String(data.total_listings)} icon={Landmark} tone="blue" />
+        <KpiCard title="Available Properties" value={String(data.active_listings)} icon={CheckCircle2} tone="cyan" />
+        <KpiCard title="Total Clients" value={String(data.total_clients)} icon={Users} tone="purple" />
+        <KpiCard title="Active Deals" value={String(activeDeals)} icon={Target} tone="orange" />
+        <KpiCard title="Site Visits" value={String(data.site_visits)} icon={CalendarDays} tone="green" />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-12 gap-4">
+        <Card className={`xl:col-span-4 ${PANEL}`}>
+          <CardHeader><SectionTitle icon={Filter} title="Listings by Status" tone="orange" /></CardHeader>
+          <CardContent>
+            {statusRows.length === 0 ? <EmptyState text="No listing status data." /> : (
+              <div className="space-y-4 py-2">
+                {statusRows.map((item, index) => (
+                  <div key={`${item.name}-${index}`} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3 text-sm">
+                      <span className="text-muted-foreground">{formatStage(item.name)}</span>
+                      <span className="font-semibold">{item.value}</span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-muted overflow-hidden">
+                      <div className="h-full rounded-full bg-blue-500" style={{ width: `${(item.value / maxStatus) * 100}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className={`xl:col-span-4 ${PANEL}`}>
+          <CardHeader><SectionTitle icon={PieChartIcon} title="Inventory Mix" tone="purple" /></CardHeader>
+          <CardContent>
+            {inventoryRows.length === 0 ? <EmptyState text="No inventory type data." /> : (
+              <div className="space-y-4 py-2">
+                {inventoryRows.map((item, index) => (
+                  <div key={`${item.name}-${index}`} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3 text-sm">
+                      <span className="text-muted-foreground">{formatStage(item.name)}</span>
+                      <span className="font-semibold">{item.value}</span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-muted overflow-hidden">
+                      <div className="h-full rounded-full bg-violet-500" style={{ width: `${(item.value / maxInventory) * 100}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className={`xl:col-span-4 ${PANEL}`}>
+          <CardHeader><SectionTitle icon={TrendingUp} title="Deals by Stage" tone="cyan" /></CardHeader>
+          <CardContent>
+            {dealRows.length === 0 ? <EmptyState text="No deal stage data." /> : (
+              <div className="space-y-4 py-2">
+                {dealRows.map((item, index) => (
+                  <div key={`${item.name}-${index}`} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3 text-sm">
+                      <span className="text-muted-foreground">{formatStage(item.name)}</span>
+                      <span className="font-semibold">{item.value}</span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-muted overflow-hidden">
+                      <div className="h-full rounded-full bg-emerald-500" style={{ width: `${(item.value / maxDeals) * 100}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <Card className={PANEL}>
+          <CardHeader><SectionTitle icon={Award} title="Deals Closed" tone="green" /></CardHeader>
+          <CardContent><p className="text-2xl font-bold" style={{ fontFamily: "var(--font-display)" }}>{data.deals_won}</p><p className="text-xs text-muted-foreground mt-1">of {data.total_deals} total deals</p></CardContent>
+        </Card>
+        <Card className={PANEL}>
+          <CardHeader><SectionTitle icon={Coins} title="GMV Closed" tone="orange" /></CardHeader>
+          <CardContent><p className="text-2xl font-bold" style={{ fontFamily: "var(--font-display)" }}>{compactMoney(data.gmv_closed)}</p><p className="text-xs text-muted-foreground mt-1">{money(data.gmv_closed)} total closed value</p></CardContent>
+        </Card>
+        <Card className={PANEL}>
+          <CardHeader><SectionTitle icon={TrendingUp} title="Visit to Close" tone="blue" /></CardHeader>
+          <CardContent><p className="text-2xl font-bold" style={{ fontFamily: "var(--font-display)" }}>{numberValue(data.visit_to_close_pct).toFixed(1)}%</p><p className="text-xs text-muted-foreground mt-1">Conversion from site visits</p></CardContent>
+        </Card>
+        <Card className={PANEL}>
+          <CardHeader><SectionTitle icon={CheckSquare} title="KYC Verified" tone="purple" /></CardHeader>
+          <CardContent><p className="text-2xl font-bold" style={{ fontFamily: "var(--font-display)" }}>{numberValue(data.kyc_verified_pct).toFixed(1)}%</p><p className="text-xs text-muted-foreground mt-1">{data.kyc_verified} of {data.total_clients} clients</p></CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

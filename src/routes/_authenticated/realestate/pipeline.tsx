@@ -1,5 +1,6 @@
 /**
- * Pipeline — Kanban board of deals across the 14 pipeline stages.
+ * Pipeline — Kanban board for Real Estate transaction deals.
+ * The shared CRM Sales Pipeline is separate and is not modified here.
  */
 
 import { defineRoute } from "@/lib/router-compat";
@@ -33,10 +34,16 @@ export const Route = defineRoute("/_authenticated/realestate/pipeline")({
   component: PipelinePage,
 });
 
+const LOST_STAGE = "lost";
+const INITIAL_STAGE = "inquiry";
+
 const emptyForm: any = {
   client_id: "", property_id: "", expected_value: "",
-  final_value: "", stage: "inquiry", notes: "", next_action_at: "",
+  final_value: "", notes: "", next_action_at: "",
 };
+
+const stageLabel = (stage: string) =>
+  stage.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 function PipelinePage() {
   const qc = useQueryClient();
@@ -48,16 +55,46 @@ function PipelinePage() {
 
   const { data: deals = [], isLoading } = useQuery({ queryKey: ["re-deals"], queryFn: () => listDeals() });
   const { data: leads = [] } = useQuery({ queryKey: ["re-leads"], queryFn: () => listLeads() });
-  const { data: units = [] } = useQuery({ queryKey: ["re-properties"], queryFn: () => listProperties() });
+  const { data: units = [] } = useQuery({
+    queryKey: ["re-properties"],
+    queryFn: async () => {
+      const response = await listProperties();
+      return Array.isArray(response)
+        ? response
+        : Array.isArray(response?.items)
+          ? response.items
+          : [];
+    },
+  });
 
-  const stages = cfg.data?.deal_stages ?? [];
+  // Lost is a separate outcome, not one of the successful lifecycle stages.
+  const lifecycleStages: string[] = cfg.data?.deal_stages?.length
+    ? cfg.data.deal_stages
+    : ["inquiry", "shortlisted", "visit_done", "negotiation", "token_paid", "agreement", "move_in", "closed"];
+  const stages = [...lifecycleStages.filter((stage) => stage !== LOST_STAGE), LOST_STAGE];
 
   const move = async (id: number, stage: string) => {
+    const deal = deals.find((item: any) => item.id === id);
+    if (!deal || deal.stage === stage) return;
+
+    // Lost deals can only be reopened to the beginning of the lifecycle.
+    if (deal.stage === LOST_STAGE && stage !== INITIAL_STAGE) {
+      toast.error("A lost deal can only be reopened to Inquiry");
+      return;
+    }
+
     try {
       await moveDealStage(id, stage);
-      toast.success(`Moved to ${stage.replace(/_/g, " ")}`);
+      toast.success(stage === INITIAL_STAGE && deal.stage === LOST_STAGE
+        ? "Deal reopened"
+        : `Moved to ${stageLabel(stage)}`);
       qc.invalidateQueries({ queryKey: ["re-deals"] });
-    } catch (e: any) { toast.error(e.message); }
+      qc.invalidateQueries({ queryKey: ["re-properties"] });
+    } catch (e: any) {
+      toast.error(e.message || "Unable to move deal");
+    } finally {
+      setDragId(null);
+    }
   };
 
   const save = async () => {
@@ -67,14 +104,18 @@ function PipelinePage() {
       property_id: form.property_id ? Number(form.property_id) : null,
       expected_value: form.expected_value ? Number(form.expected_value) : 0,
       final_value: form.final_value ? Number(form.final_value) : 0,
-      stage: form.stage,
       notes: form.notes,
       next_action_at: form.next_action_at || null,
     };
     try {
-      if (editing) await updateDeal(editing.id, body);
-      else await createDeal(body);
-      toast.success(editing ? "Deal updated" : "Deal created");
+      if (editing) {
+        // Stage changes must use the dedicated transition endpoint so that
+        // validation and stage history cannot be bypassed by a generic PATCH.
+        await updateDeal(editing.id, body);
+      } else {
+        await createDeal({ ...body, stage: INITIAL_STAGE });
+      }
+      toast.success(editing ? "Deal updated" : "Deal created in Inquiry");
       setOpen(false);
       setEditing(null);
       setForm(emptyForm);
@@ -89,7 +130,7 @@ function PipelinePage() {
       <div className="flex items-center justify-between p-6 pb-2">
         <div>
           <h2 className="text-xl font-bold">Deal Pipeline</h2>
-          <p className="text-sm text-muted-foreground">Drag cards across stages · click to edit</p>
+          <p className="text-sm text-muted-foreground">Drag cards across stages · drag a lost deal to Inquiry to reopen · click to edit</p>
         </div>
         <Button onClick={() => { setEditing(null); setForm(emptyForm); setOpen(true); }}>
           <Plus className="h-4 w-4 mr-1" />New Deal
@@ -100,14 +141,14 @@ function PipelinePage() {
         <div className="flex gap-3 min-w-max pb-4">
           {stages.map((stage) => {
             const items = deals.filter((d: any) => d.stage === stage);
-            const value = items.reduce((s: number, d: any) => s + Number(d.expected_value || 0), 0);
+            const value = items.reduce((sum: number, d: any) => sum + Number(d.expected_value || 0), 0);
             return (
               <div key={stage} className="w-72 flex-shrink-0"
                 onDragOver={(e) => e.preventDefault()}
-                onDrop={() => dragId && move(dragId, stage)}>
-                <Card className="border-t-4 border-t-primary p-3 mb-2">
+                onDrop={() => dragId !== null && move(dragId, stage)}>
+                <Card className={`border-t-4 ${stage === LOST_STAGE ? "border-t-destructive" : "border-t-primary"} p-3 mb-2`}>
                   <div className="flex items-center justify-between">
-                    <div className="font-semibold text-sm capitalize">{stage.replace(/_/g, " ")}</div>
+                    <div className="font-semibold text-sm capitalize">{stageLabel(stage)}</div>
                     <Badge variant="secondary" className="text-[10px]">{items.length}</Badge>
                   </div>
                   <div className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
@@ -127,7 +168,6 @@ function PipelinePage() {
                           property_id: d.property_id ?? "",
                           expected_value: d.expected_value ?? "",
                           final_value: d.final_value ?? "",
-                          stage: d.stage,
                           notes: d.notes ?? "",
                           next_action_at: d.next_action_at ? String(d.next_action_at).slice(0, 10) : "",
                         });
@@ -142,6 +182,9 @@ function PipelinePage() {
                         <Badge variant="outline" className="text-[10px]">{d.property_city || "—"}</Badge>
                         <span className="text-xs font-semibold">{cr(d.final_value || d.expected_value)}</span>
                       </div>
+                      {stage === LOST_STAGE && (
+                        <div className="text-[10px] text-muted-foreground mt-2">Drag to Inquiry to reopen</div>
+                      )}
                     </Card>
                   ))}
                 </div>
@@ -177,12 +220,7 @@ function PipelinePage() {
                 <Input type="number" value={form.final_value} onChange={(e) => setForm({ ...form, final_value: e.target.value })} />
               </div>
             </div>
-            <Select value={form.stage} onValueChange={(v) => setForm({ ...form, stage: v })}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {stages.map((s) => <SelectItem key={s} value={s}>{s.replace(/_/g, " ")}</SelectItem>)}
-              </SelectContent>
-            </Select>
+            {editing && <div className="text-xs text-muted-foreground">Current stage: {stageLabel(editing.stage)}. Move the card on the board to change its stage.</div>}
             <div className="space-y-1">
               <Label className="text-xs">Next action</Label>
               <Input type="date" value={form.next_action_at} onChange={(e) => setForm({ ...form, next_action_at: e.target.value })} />

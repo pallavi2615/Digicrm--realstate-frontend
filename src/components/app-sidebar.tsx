@@ -54,6 +54,7 @@
 //   const [openItems, setOpenItems] = useState<Set<string>>(new Set());
 //   const [branding, setBranding] = useState<Branding>({ workspace_name: null, logo: null });
 
+
 //   useEffect(() => {
 //     let mounted = true;
 //     apiFetch<Branding>("/api/v1/onboarding/my-branding")
@@ -489,6 +490,18 @@ export function AppSidebar() {
   const [openItems, setOpenItems] = useState<Set<string>>(new Set());
   const [branding, setBranding] = useState<Branding>({ workspace_name: null, logo: null });
 
+  const [tenantIndustry, setTenantIndustry] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    apiFetch<{ industry?: string | null }>('/api/v1/tenant/me')
+      .then((res) => {
+        if (mounted) setTenantIndustry((res?.industry || '').toLowerCase());
+      })
+      .catch((err) => console.error('Failed to load tenant industry:', err));
+    return () => { mounted = false; };
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     apiFetch<Branding>("/api/v1/onboarding/my-branding")
@@ -543,6 +556,75 @@ export function AppSidebar() {
   };
 
   const getIcon = (name: string) => (LucideIcons as any)[name] || LucideIcons.Circle;
+
+  // One shared Dashboard menu item for every industry.
+  // The /dashboard route selects the correct industry dashboard internally.
+  const dashboardUrl = "/dashboard";
+
+  // Keep one shared Dashboard item and normalize Customer Support navigation.
+  const navigationGroups: NavGroup[] = (() => {
+    const supportChildKeys = new Set(["tickets", "customer_support", "tasks", "meetings", "calendar"]);
+    const cleaned = (groups || []).map((group) => ({
+      ...group,
+      items: (group.items || []).filter((item) => !supportChildKeys.has(item.key) && item.key !== "realestate_dashboard"),
+    }));
+
+    const dashboardItem: NavItem = {
+      key: "dashboard",
+      title: "Dashboard",
+      icon: "LayoutDashboard",
+      url: dashboardUrl,
+      parent_key: null,
+      category: "core",
+      sort_order: 0,
+      children: [],
+    };
+
+    const coreIndex = cleaned.findIndex((group) => group.key === "core");
+    if (coreIndex >= 0) {
+      cleaned[coreIndex] = {
+        ...cleaned[coreIndex],
+        items: [dashboardItem, ...cleaned[coreIndex].items.filter((item) => item.key !== "dashboard")],
+      };
+    } else {
+      cleaned.unshift({ key: "core", label: "CORE", icon: "Layers", items: [dashboardItem] });
+    }
+
+    const supportChildren: NavItem[] = [
+      { key: "tickets", title: "Tickets", icon: "LifeBuoy", url: "/tickets", parent_key: "customer_support", category: "support", sort_order: 1, children: [] },
+      { key: "tasks", title: "Tasks", icon: "CheckSquare", url: "/tasks", parent_key: "customer_support", category: "support", sort_order: 2, children: [] },
+      { key: "meetings", title: "Meetings", icon: "Video", url: "/meetings", parent_key: "customer_support", category: "support", sort_order: 3, children: [] },
+      { key: "calendar", title: "Calendar", icon: "Calendar", url: "/calendar", parent_key: "customer_support", category: "support", sort_order: 4, children: [] },
+    ];
+    const customerSupportItem: NavItem = {
+      key: "customer_support",
+      title: "Customer Support",
+      icon: "Headphones",
+      url: "#",
+      parent_key: null,
+      category: "support",
+      sort_order: 1,
+      children: supportChildren,
+    };
+
+    // Remove empty legacy headings (CUSTOMER SUPPORT / OPERATIONS) and place
+    // all four existing pages under one SUPPORT > Customer Support tree.
+    const retained = cleaned.filter((group) => group.items.length > 0 || group.key === "support");
+    const supportIndex = retained.findIndex((group) => group.key === "support");
+    if (supportIndex >= 0) {
+      retained[supportIndex] = {
+        ...retained[supportIndex],
+        label: "SUPPORT",
+        icon: "Headphones",
+        items: [customerSupportItem, ...retained[supportIndex].items],
+      };
+    } else {
+      const insertAt = retained.findIndex((group) => group.key === "marketing");
+      const supportGroup: NavGroup = { key: "support", label: "SUPPORT", icon: "Headphones", items: [customerSupportItem] };
+      retained.splice(insertAt >= 0 ? insertAt : retained.length, 0, supportGroup);
+    }
+    return retained;
+  })();
 
   // ⭐ Recursive render
   const renderModule = (mod: NavItem, depth = 0): React.ReactNode => {
@@ -653,11 +735,11 @@ export function AppSidebar() {
             <Loader2 className="h-4 w-4 animate-spin" />
             Loading menu...
           </div>
-        ) : (groups || []).length === 0 && !isSuperAdmin ? (
+        ) : (navigationGroups || []).length === 0 && !isSuperAdmin ? (
           <div className="p-4 text-sm text-slate-400">No modules found</div>
         ) : (
           <>
-            {(groups || []).map((group) => {
+            {(navigationGroups || []).map((group) => {
               if (!group) return null;
 
               const GroupIcon = getIcon(group.icon || "Layers");

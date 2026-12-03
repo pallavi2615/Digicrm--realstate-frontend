@@ -13,30 +13,43 @@ export type { PackOverride };
 
 type Row = PackOverride & { tenant_id?: number | null };
 
-/** A tenant-specific configuration always wins over the global one. */
+type PackConfigOptions = {
+  /** Return global configurations only (for the Admin Packs screen). */
+  globalOnly?: boolean;
+};
+
+/**
+ * Select the effective configuration from the rows visible to the caller.
+ * The backend limits tenant users to global + their own tenant rows.
+ */
 function preferTenant(rows: Row[]): Row | null {
-  return rows.find((r) => r.tenant_id) ?? rows[0] ?? null;
+  return rows.find((r) => r.tenant_id != null) ?? rows.find((r) => r.tenant_id == null) ?? null;
 }
 
 /** Fetch a single pack override (group + slug). */
 async function fetchOverride(group: string, slug: string): Promise<PackOverride | null> {
   const res = await apiFetch<Row[]>(
-    `/api/v1/packs/configs/${group}/${slug}`
+    `/api/v1/packs/configs/${encodeURIComponent(group)}/${encodeURIComponent(slug)}`
   ).catch(() => []);
   const rows = Array.isArray(res) ? res : [];
   return preferTenant(rows);
 }
 
-/** Fetch all pack configs. */
-async function fetchAllConfigs(): Promise<PackOverride[]> {
+/** Fetch all pack configs visible to the caller. */
+async function fetchAllConfigs(globalOnly = false): Promise<PackOverride[]> {
   const res = await apiFetch<Row[]>("/api/v1/packs/configs").catch(() => []);
   const rows = Array.isArray(res) ? res : [];
+  // The Admin Packs screen manages shared defaults, never another tenant's override.
+  const scopedRows = globalOnly ? rows.filter((r) => r.tenant_id == null) : rows;
+
   const byKey = new Map<string, Row[]>();
-  for (const r of rows) {
-    const k = `${r.group_slug}::${r.pack_slug}`;
-    byKey.set(k, [...(byKey.get(k) ?? []), r]);
+  for (const row of scopedRows) {
+    const key = `${row.group_slug}::${row.pack_slug}`;
+    byKey.set(key, [...(byKey.get(key) ?? []), row]);
   }
-  return [...byKey.values()].map((list) => preferTenant(list)!) as PackOverride[];
+  return [...byKey.values()]
+    .map((list) => preferTenant(list))
+    .filter((row): row is Row => row !== null);
 }
 
 /** The pack as configured today: built-in defaults plus any admin overrides. */
@@ -56,10 +69,15 @@ export function usePackOverride(group: string, slug: string) {
   });
 }
 
-export function usePackConfigs() {
+/**
+ * Load pack configurations. Pass { globalOnly: true } for the Admin Packs
+ * screen; the default retains the caller's effective configuration scope.
+ */
+export function usePackConfigs(options: PackConfigOptions = {}) {
+  const globalOnly = options.globalOnly ?? false;
   return useQuery({
-    queryKey: ["pack-configs"],
-    queryFn: fetchAllConfigs,
+    queryKey: ["pack-configs", globalOnly ? "global-only" : "effective"],
+    queryFn: () => fetchAllConfigs(globalOnly),
     staleTime: 60_000,
   });
 }
@@ -105,7 +123,7 @@ export function useTenantPackKey(tenantId: string | null | undefined) {
     staleTime: 60_000,
     queryFn: async () => {
       const res = await apiFetch<{ key: string | null }>(
-        `/api/v1/packs/tenant-pack-key?tenant_id=${tenantId}`
+        `/api/v1/packs/tenant-pack-key?tenant_id=${encodeURIComponent(tenantId!)}`
       ).catch(() => ({ key: null }));
       return res?.key ?? null;
     },

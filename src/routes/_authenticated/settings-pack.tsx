@@ -1,10 +1,11 @@
+
 import { defineRoute, Link } from "@/lib/router-compat";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@/lib/react-data-client";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { apiFetch } from "@/lib/api";
 import { StaffGuard } from "@/components/staff-guard";
-import { useActiveTenant } from "@/lib/queries/tenants";   
+import { useActiveTenant } from "@/lib/queries/tenants";
 import { INDUSTRY_PACKS, type IndustryPack, type PackAgent, type PackField, type PackFieldType } from "@/lib/industry-packs";
 import { mergePack, type PackOverride } from "@/lib/pack-merge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -39,52 +40,124 @@ export const Route = defineRoute("/_authenticated/settings-pack")({
 
 const FIELD_TYPES: PackFieldType[] = ["text", "number", "date", "select", "textarea"];
 
-const SELECT_COLS =
-  "group_slug, pack_slug, record_label, record_label_plural, party_label, value_label, stages, won_stages, lost_stages, fields, agents, name, tagline, description, gradient, kpi_labels, verifications, is_custom, archived_at";
+// Maps tenant industry keys from the database to configured industry-pack slugs.
+const INDUSTRY_TO_PACK_SLUG: Record<string, string> = {
+  fintech: "fintech",
+  lending_nbfc: "lending",
+  banking: "banking",
+  broking: "broking",
+  wealth_investment: "wealth-investment",
+  insurance: "insurance",
+  payments: "payments",
+
+  real_estate: "real-estate",
+  construction: "construction",
+  property_management: "property-management",
+
+  retail: "retail",
+  ecommerce: "ecommerce",
+  consumer_goods: "consumer-goods",
+  distribution: "distribution",
+
+  logistics: "logistics",
+  transportation: "transportation",
+  automotive: "automotive",
+  travel_hospitality: "travel-hospitality",
+
+  hospitals: "hospitals",
+  clinics: "clinics",
+  diagnostics: "diagnostics",
+  healthtech: "healthtech",
+
+  higher_education: "higher-education",
+  edtech: "edtech",
+  coaching: "coaching",
+  career_training: "career-training",
+
+  manufacturing: "manufacturing",
+  energy: "energy",
+  engineering: "engineering",
+
+  b2b_services: "b2b-services",
+  consulting: "consulting",
+  agencies: "agencies",
+  legal: "legal",
+  it_company: "it-services",
+  staffing: "staffing",
+};
 
 function TenantPackSettings() {
   const { active, loading } = useActiveTenant();
   const qc = useQueryClient();
-  const [key, setKey] = useState(`${INDUSTRY_PACKS[0]!.group}::${INDUSTRY_PACKS[0]!.slug}`);
-  const [group, slug] = key.split("::") as [string, string];
-  const base = useMemo(
-    () => INDUSTRY_PACKS.find((p) => p.group === group && p.slug === slug) ?? INDUSTRY_PACKS[0]!,
-    [group, slug],
+
+  const [key, setKey] = useState("");
+
+  const tenantIndustry = active?.industry?.trim().toLowerCase() ?? "";
+  const allowedPackSlug = INDUSTRY_TO_PACK_SLUG[tenantIndustry];
+
+  const availablePacks = useMemo(
+    () =>
+      allowedPackSlug
+        ? INDUSTRY_PACKS.filter((p) => p.slug === allowedPackSlug)
+        : [],
+    [allowedPackSlug],
   );
 
+  const selectedKey = availablePacks.some(
+    (p) => `${p.group}::${p.slug}` === key,
+  )
+    ? key
+    : availablePacks[0]
+      ? `${availablePacks[0].group}::${availablePacks[0].slug}`
+      : "";
+
+  useEffect(() => {
+    if (selectedKey && selectedKey !== key) {
+      setKey(selectedKey);
+    }
+  }, [selectedKey, key]);
+
+  const selectedPack = availablePacks.find(
+    (p) => `${p.group}::${p.slug}` === selectedKey,
+  ) ?? null;
+
+  const group = selectedPack?.group ?? "";
+  const slug = selectedPack?.slug ?? "";
+  const base = selectedPack ?? INDUSTRY_PACKS[0]!;
+
   const tenantId = active?.id ?? null;
+
   const { data: row, isLoading } = useQuery({
     queryKey: ["tenant-pack-config", tenantId, group, slug],
-    enabled: !!tenantId,
+    enabled: !!tenantId && !!selectedPack,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("pack_configs")
-        .select(SELECT_COLS)
-        .eq("tenant_id", String(tenantId))
-        .eq("group_slug", group)
-        .eq("pack_slug", slug)
-        .maybeSingle();
-      if (error) throw error;
-      return (data as unknown as PackOverride | null) ?? null;
+      const rows = await apiFetch<(PackOverride & { tenant_id: number | null })[]>(
+        `/api/v1/packs/configs/${encodeURIComponent(group)}/${encodeURIComponent(slug)}`,
+      );
+      return rows.find((item) => item.tenant_id === tenantId) ?? null;
     },
   });
 
   const [draft, setDraft] = useState<IndustryPack>(base);
+
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || !selectedPack) return;
     setDraft(mergePack(base, row));
-  }, [base, row, isLoading]);
+  }, [base, row, isLoading, selectedPack]);
 
   const save = useMutation({
     mutationFn: async () => {
       if (!tenantId) throw new Error("Pick a workspace first");
-      const { data: auth } = await supabase.auth.getUser();
+      if (!selectedPack) throw new Error("No industry pack is configured for this workspace");
+
       const payload = {
         tenant_id: tenantId,
         group_slug: draft.group,
         pack_slug: draft.slug,
         name: draft.name,
         tagline: draft.tagline,
+        description: draft.description,
+        gradient: draft.groupGradient,
         record_label: draft.recordLabel,
         record_label_plural: draft.recordLabelPlural,
         party_label: draft.partyLabel,
@@ -98,19 +171,12 @@ function TenantPackSettings() {
         agents: draft.agents,
         is_custom: false,
         archived_at: null,
-        updated_by: auth.user?.id ?? null,
       };
-      const { data: existing } = await supabase
-        .from("pack_configs")
-        .select("id")
-        .eq("tenant_id", String(tenantId))
-        .eq("group_slug", group)
-        .eq("pack_slug", slug)
-        .maybeSingle();
-      const { error } = existing
-        ? await supabase.from("pack_configs").update(payload as never).eq("id", (existing as { id: string }).id)
-        : await supabase.from("pack_configs").insert(payload as never);
-      if (error) throw error;
+
+      await apiFetch(`/api/v1/packs/configs/${encodeURIComponent(group)}/${encodeURIComponent(slug)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
     },
     onSuccess: () => {
       toast.success("Saved for this workspace");
@@ -124,13 +190,12 @@ function TenantPackSettings() {
   const reset = useMutation({
     mutationFn: async () => {
       if (!tenantId) return;
-      const { error } = await supabase
-        .from("pack_configs")
-        .delete()
-        .eq("tenant_id", String(tenantId))
-        .eq("group_slug", group)
-        .eq("pack_slug", slug);
-      if (error) throw error;
+      if (!selectedPack) throw new Error("No industry pack is configured for this workspace");
+
+      await apiFetch(
+        `/api/v1/packs/configs/${encodeURIComponent(group)}/${encodeURIComponent(slug)}?tenant_id=${encodeURIComponent(String(tenantId))}`,
+        { method: "DELETE" },
+      );
     },
     onSuccess: () => {
       toast.success("Back to the standard setup");
@@ -170,10 +235,13 @@ function TenantPackSettings() {
 
   const patchField = (i: number, patch: Partial<PackField>) =>
     setDraft((d) => ({ ...d, fields: d.fields.map((f, idx) => (idx === i ? { ...f, ...patch } : f)) }));
+
   const patchAgent = (i: number, patch: Partial<PackAgent>) =>
     setDraft((d) => ({ ...d, agents: d.agents.map((a, idx) => (idx === i ? { ...a, ...patch } : a)) }));
 
-  if (loading) return <div className="p-8 text-center"><Loader2 className="h-5 w-5 animate-spin inline" /></div>;
+  if (loading) {
+    return <div className="p-8 text-center"><Loader2 className="h-5 w-5 animate-spin inline" /></div>;
+  }
 
   if (!active) {
     return (
@@ -182,6 +250,20 @@ function TenantPackSettings() {
         <p className="text-sm text-muted-foreground">You are not part of a workspace yet.</p>
         <Button asChild variant="outline"><Link to="/settings-tenants">Manage workspaces</Link></Button>
       </CardContent></Card>
+    );
+  }
+
+  if (!selectedPack) {
+    return (
+      <Card className="m-4">
+        <CardContent className="p-10 text-center space-y-3">
+          <Building2 className="h-8 w-8 mx-auto text-muted-foreground" />
+          <p className="text-sm font-medium">No industry pack is configured for this workspace.</p>
+          <p className="text-sm text-muted-foreground">
+            The workspace industry ({active.industry || "not set"}) does not currently have a matching pack configuration.
+          </p>
+        </CardContent>
+      </Card>
     );
   }
 
@@ -211,10 +293,10 @@ function TenantPackSettings() {
           <CardDescription>{row ? "Customised for this workspace." : "Currently using the standard setup."}</CardDescription>
         </CardHeader>
         <CardContent>
-          <Select value={key} onValueChange={setKey}>
+          <Select value={selectedKey} onValueChange={setKey}>
             <SelectTrigger className="max-w-md"><SelectValue /></SelectTrigger>
             <SelectContent className="max-h-80">
-              {INDUSTRY_PACKS.map((p) => (
+              {availablePacks.map((p) => (
                 <SelectItem key={`${p.group}::${p.slug}`} value={`${p.group}::${p.slug}`}>
                   {p.groupName} — {p.name}
                 </SelectItem>
@@ -397,6 +479,7 @@ function TenantPackSettings() {
 /** Shows how the unsaved draft will look in the pipeline board and the client portal. */
 function PackLivePreview({ pack, tenantName }: { pack: IndustryPack; tenantName: string }) {
   const sample = [`Acme ${pack.partyLabel}`, `Northwind ${pack.partyLabel}`, `Blue Ridge ${pack.partyLabel}`];
+
   return (
     <div className="grid gap-4 xl:grid-cols-2">
       <Card>

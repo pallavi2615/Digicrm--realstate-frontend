@@ -10,7 +10,7 @@ export const Route = defineRoute("/_authenticated/fintech/")({
   component: FintechDashboard,
 });
 
-function FintechDashboard() {
+export function FintechDashboard() {
   const s = useLoanStats();
   const comm = useApi<CommissionSummary>("/commissions/summary");
   const kyc = useApi<KycListItem[]>("/kyc", { status: "pending", limit: 500 });
