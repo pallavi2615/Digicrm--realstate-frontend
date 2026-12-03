@@ -112,7 +112,7 @@ const statusLabel: Record<string, string> = {
 
 function ProductsIndex() {
   const visibleProducts = PRODUCTS.filter(
-    (p) => !["digiai", "digiportal"].includes(p.slug.toLowerCase())
+    (p) => p.slug.toLowerCase() !== "digiportal"
   );
 
   return (

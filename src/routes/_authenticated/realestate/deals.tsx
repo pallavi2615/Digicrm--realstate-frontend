@@ -282,7 +282,7 @@ TOTAL: ${inr(cs.total)}`;
                 </div>
                 <Button
                   onClick={book}
-                  disabled={["booking", "agreement", "registration", "closed_won"].includes(deal.stage)}
+                  disabled={["token_paid", "agreement", "move_in", "closed", "lost"].includes(deal.stage)}
                 >
                   Confirm booking
                 </Button>

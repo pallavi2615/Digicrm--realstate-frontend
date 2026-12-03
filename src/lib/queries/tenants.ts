@@ -1,3 +1,4 @@
+
 import { useQuery, useMutation, useQueryClient } from "@/lib/react-data-client";
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
@@ -13,6 +14,7 @@ export type Tenant = {
   webhook_id: string | null;
   webhook_url: string | null;
   api_key: string | null;
+  industry: string | null;
   status: string;
   created_at: string;
 };

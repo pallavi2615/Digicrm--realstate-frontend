@@ -46,7 +46,7 @@ function AnalyticsPage() {
     ["Outstanding", cr(k.outstanding)],
     ["Lead → visit", k.lead_to_visit_pct != null ? `${k.lead_to_visit_pct}%` : "—"],
     ["Visit → booking", k.visit_to_booking_pct != null ? `${k.visit_to_booking_pct}%` : "—"],
-    ["Booking → registration", k.booking_to_registration_pct != null ? `${k.booking_to_registration_pct}%` : "—"],
+    ["Booking → move in", k.booking_to_move_in_pct != null ? `${k.booking_to_move_in_pct}%` : "—"],
     ["Avg deal value", cr(k.avg_deal_value)],
   ];
 

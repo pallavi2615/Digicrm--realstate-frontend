@@ -1644,6 +1644,7 @@ import { apiFetch } from "@/lib/api";
 // ⭐ Types
 type Country = { name: string; currency: string; timezone: string; timezones?: string[]; language: string; languages?: string[]; phone_code: string; date_format?: string; };
 type ModuleMaster = { key: string; name: string; description: string; icon: string; category: string; is_core: boolean; default_enabled: boolean; dependencies: string[]; parent_key?: string; children?: ModuleMaster[]; };
+type IndustryTemplate = { modules: string[]; available_module_keys: string[]; pipeline_stages?: string[]; business_types?: string[]; };
 type Draft = { config: Record<string, any>; is_onboarded: boolean };
 
 const STEPS = ["Business & region", "Industry", "Modules", "Branding", "Team & automation"];
@@ -1670,6 +1671,7 @@ export function OnboardingPage() {
 
   const [countries, setCountries] = useState<Country[]>([]);
   const [allModules, setAllModules] = useState<ModuleMaster[]>([]);
+  const [availableModuleKeys, setAvailableModuleKeys] = useState<string[]>([]);
   const [availableIndustries, setAvailableIndustries] = useState<{ key: string; label: string }[]>([]);
 
   const [workspaceName, setWorkspaceName] = useState("");
@@ -1701,17 +1703,57 @@ export function OnboardingPage() {
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
 
   const countryData = useMemo(() => countries.find((c) => c.name === country), [countries, country]);
-  const byKey = useMemo(() => Object.fromEntries(allModules.map((m) => [m.key, m])), [allModules]);
+  const allowedModuleSet = useMemo(() => new Set(availableModuleKeys), [availableModuleKeys]);
+  const industryModules = useMemo(
+    () => allModules.filter((m) => allowedModuleSet.has(m.key)),
+    [allModules, allowedModuleSet],
+  );
+  const byKey = useMemo(() => Object.fromEntries(industryModules.map((m) => [m.key, m])), [industryModules]);
 
   const modulesByCategory = useMemo(() => {
     const g: Record<string, ModuleMaster[]> = {};
-    allModules.forEach((m) => {
-      if (m.parent_key) return;
+    industryModules.forEach((m) => {
+      if (m.parent_key && byKey[m.parent_key]) return;
       const cat = m.category || "other";
       (g[cat] ||= []).push(m);
     });
+    Object.values(g).forEach((items) =>
+      items.sort((a, b) => a.name.localeCompare(b.name)),
+    );
     return g;
-  }, [allModules]);
+  }, [industryModules, byKey]);
+
+  const getChildModules = (parentKey: string) =>
+    industryModules
+      .filter((module) => module.parent_key === parentKey)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+  const renderModuleOption = (module: ModuleMaster, nested = false): React.ReactNode => {
+    const isSelected = modules.includes(module.key);
+    const children = getChildModules(module.key);
+    return (
+      <div key={module.key} className={nested ? "ml-5 border-l pl-3" : ""}>
+        <div
+          onClick={() => !module.is_core && toggleModule(module.key)}
+          className={`flex items-start gap-3 rounded-lg border p-3 transition-all ${module.is_core ? "cursor-not-allowed bg-muted/10 border-border/60" : "cursor-pointer hover:border-blue-400"} ${isSelected ? "border-blue-500 bg-blue-50/10 ring-1 ring-blue-500" : "border-border"}`}
+        >
+          <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${isSelected ? "border-blue-500 bg-blue-500 text-white" : "border-gray-300 bg-background"}`}>
+            {isSelected && <Check className="h-3 w-3" />}
+          </div>
+          <div className="flex-1">
+            <span className="font-semibold text-[13px]">{module.name}</span>
+            {module.is_core && <Badge variant="secondary" className="ml-2 text-[9px] h-4 py-0">Core</Badge>}
+            <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{module.description || "Standard CRM"}</p>
+          </div>
+        </div>
+        {children.length > 0 && (
+          <div className="mt-2 space-y-2">
+            {children.map((child) => renderModuleOption(child, true))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const fetchDraft = async () => {
     if (targetTenantId) {
@@ -1792,6 +1834,14 @@ export function OnboardingPage() {
 
         const cfg = draft.config ?? {};
         const s1 = cfg.step1, s2 = cfg.step2, s3 = cfg.step3, s4 = cfg.step4, s5 = cfg.step5;
+        const savedIndustry = s2?.industry ?? "";
+        let industryTemplate: IndustryTemplate | null = null;
+        if (savedIndustry) {
+          industryTemplate = await api<IndustryTemplate>(`/master/industry-templates/${savedIndustry}`);
+        }
+        const allowedKeys = industryTemplate?.available_module_keys ?? [];
+        const allowedSet = new Set(allowedKeys);
+        setAvailableModuleKeys(allowedKeys);
 
         if (s1) {
           setWorkspaceName(s1.workspace_name ?? "");
@@ -1812,9 +1862,21 @@ export function OnboardingPage() {
           setBusinessType(s2.business_type ?? "");
         }
 
-        const core = ms.filter((m: any) => m.is_core).map((m: any) => m.key);
-        const initial: string[] = s3?.modules?.length ? s3.modules : ms.filter((m: any) => m.is_core || m.default_enabled).map((m: any) => m.key);
+        const core = ms
+          .filter((m) => m.is_core && allowedSet.has(m.key))
+          .map((m) => m.key);
+        const savedSelection: string[] = Array.isArray(s3?.modules)
+          ? s3.modules.filter((key: string) => allowedSet.has(key))
+          : [];
+        const defaults: string[] = industryTemplate?.modules ?? [];
+        const initial = s3?.modules?.length ? savedSelection : defaults;
         setModules(Array.from(new Set([...core, ...initial])));
+        if (industryTemplate?.pipeline_stages?.length && !s5?.pipeline_stages?.length) {
+          setStages(industryTemplate.pipeline_stages);
+        }
+        if (industryTemplate?.business_types?.length) {
+          setBusinessTypes(industryTemplate.business_types);
+        }
 
         if (s4) {
           setPrimaryColor(s4.primary_color ?? "#4f46e5");
@@ -1844,18 +1906,27 @@ export function OnboardingPage() {
 
   const handleIndustryChange = async (selectedKey: string) => {
     setIndustry(selectedKey);
+    setAvailableModuleKeys([]);
+    setModules([]);
+    setBusinessTypes([]);
+    setBusinessType("");
     try {
-      const template = await api(`/master/industry-templates/${selectedKey}`);
-      if (template.modules?.length) setModules(template.modules);
+      const template = await api<IndustryTemplate>(`/master/industry-templates/${selectedKey}`);
+      const allowedKeys = template.available_module_keys ?? [];
+      const allowedSet = new Set(allowedKeys);
+      const core = allModules
+        .filter((m) => m.is_core && allowedSet.has(m.key))
+        .map((m) => m.key);
+      const defaults = (template.modules ?? []).filter((key) => allowedSet.has(key));
+
+      setAvailableModuleKeys(allowedKeys);
+      setModules(Array.from(new Set([...core, ...defaults])));
       if (template.pipeline_stages?.length) setStages(template.pipeline_stages);
-      if (template.business_types?.length) {
-        setBusinessTypes(template.business_types);
-        setBusinessType("");
-      } else {
-        setBusinessTypes([]);
-      }
+      if (template.business_types?.length) setBusinessTypes(template.business_types);
       toast.success("Industry template applied!");
     } catch (err) {
+      setAvailableModuleKeys([]);
+      setModules([]);
       toast.error("Failed to load industry template");
     }
   };
@@ -1880,10 +1951,10 @@ export function OnboardingPage() {
       } else {
         const add = (k: string) => {
           if (set.has(k)) return;
-          set.add(k);
           const mod = byKey[k];
-          if (mod?.children) mod.children.forEach((c: any) => add(c.key));
-          mod?.dependencies?.forEach(add);
+          if (!mod || !allowedModuleSet.has(k)) return;
+          set.add(k);
+          mod.dependencies?.forEach(add);
         };
         add(key);
       }
@@ -2043,23 +2114,9 @@ export function OnboardingPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               {Object.entries(modulesByCategory).map(([cat, list]) => (
                 <div key={cat} className="col-span-2 space-y-2 mt-4 first:mt-0">
-                  <h3 className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1">{cat.replace(/_/g, ' ')}</h3>
+                  <h3 className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1">{cat.replace(/_/g, " ")}</h3>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {list.map((m) => {
-                      const isSelected = modules.includes(m.key);
-                      return (
-                        <div key={m.key} onClick={() => !m.is_core && toggleModule(m.key)} className={`flex items-start gap-3 rounded-lg border p-3 transition-all ${m.is_core ? "cursor-not-allowed bg-muted/10 border-border/60" : "cursor-pointer hover:border-blue-400"} ${isSelected ? "border-blue-500 bg-blue-50/10 ring-1 ring-blue-500" : "border-border"}`}>
-                          <div className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${isSelected ? "border-blue-500 bg-blue-500 text-white" : "border-gray-300 bg-background"}`}>
-                            {isSelected && <Check className="h-3 w-3" />}
-                          </div>
-                          <div className="flex-1">
-                            <span className="font-semibold text-[13px]">{m.name}</span>
-                            {m.is_core && <Badge variant="secondary" className="ml-2 text-[9px] h-4 py-0">Core</Badge>}
-                            <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{m.description || "Standard CRM"}</p>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {list.map((module) => renderModuleOption(module))}
                   </div>
                 </div>
               ))}

@@ -151,6 +151,19 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
     enabled: !!leadId && open,
   });
 
+  const {
+    data: qualificationHistoryData,
+    isLoading: qualificationHistoryLoading,
+    error: qualificationHistoryError,
+  } = useQuery({
+    queryKey: ["lead-qualification-history", leadId],
+    queryFn: () =>
+      apiFetch<any>(`/api/v1/lead-qualification/leads/${leadId}/history`),
+    enabled: !!leadId && open,
+  });
+
+  const qualificationHistory: any[] = qualificationHistoryData?.history ?? [];
+
   const completeSchedule = useMutation({
     mutationFn: (id: number) =>
       apiFetch(`/api/v1/lead-schedules/${id}/complete`, { method: "POST" }),
@@ -164,6 +177,14 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
 
   const p = data?.profile;
   const s = data?.stats;
+  const customFields: Record<string, any> = p?.custom_fields ?? {};
+  const fintechRequirements: Record<string, any> = customFields.fintech ?? {};
+  const realEstateRequirements: Record<string, any> = customFields.real_estate ?? {};
+  const industryRequirements = Object.keys(fintechRequirements).some((key) => key !== "industry" && fintechRequirements[key] != null && fintechRequirements[key] !== "")
+    ? { title: "Loan Requirements", values: fintechRequirements, labels: { loan_type: "Loan Type", loan_amount: "Required Loan Amount", employment_type: "Employment Type", monthly_income: "Monthly Income", cibil_score: "CIBIL Score", loan_tenure_months: "Required Tenure (months)", has_existing_loan: "Existing Loan", employer_name: "Employer / Business Name" } as Record<string, string> }
+    : Object.keys(realEstateRequirements).some((key) => key !== "industry" && realEstateRequirements[key] != null && realEstateRequirements[key] !== "")
+      ? { title: "Property Requirements", values: realEstateRequirements, labels: { intent: "Requirement Type", segment: "Property Segment", preferred_city: "Preferred City", preferred_location: "Preferred Location", bhk: "BHK", budget_min: "Minimum Budget", budget_max: "Maximum Budget", size_min: "Minimum Property Size (sq. ft.)", possession_pref: "Possession Preference", purpose: "Purpose", timeline_days: "Required Within (days)", loan_required: "Home Loan Required", down_payment: "Available Down Payment", occupant_type: "Occupant Type", pets: "Pets" } as Record<string, string> }
+      : null;
   const upcoming: any[] = data?.schedules?.upcoming ?? [];
   const past: any[] = data?.schedules?.past ?? [];
   const timeline: any[] = data?.timeline ?? [];
@@ -359,6 +380,106 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
                       <Row icon={CalendarClock} label="Created">{fmtDateTime(p.created_at)}</Row>
                     </div>
                   </Section>
+
+                  {industryRequirements && (
+                    <Section
+                      title={industryRequirements.title}
+                      icon={Briefcase}
+                      tone={overviewTone}
+                    >
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {Object.entries(industryRequirements.values)
+                          .filter(([key, value]) => key !== "industry" && value != null && value !== "")
+                          .map(([key, value]) => {
+                            const displayValue = Array.isArray(value)
+                              ? value.join(", ")
+                              : typeof value === "object"
+                                ? JSON.stringify(value)
+                                : String(value);
+                            const label = industryRequirements.labels[key] ?? key.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
+                            return (
+                              <div key={key} className="min-w-0 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+                                <p className="text-xs text-muted-foreground">{label}</p>
+                                <p className="mt-1 break-words text-sm font-medium text-slate-900 dark:text-white">{displayValue}</p>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </Section>
+                  )}
+
+                  {(p.status === "qualified" || qualificationHistory.length > 0) && (
+                    <Section
+                      title={`Qualification History (${qualificationHistoryData?.total_submissions ?? qualificationHistory.length})`}
+                      icon={BadgeCheck}
+                      tone={overviewTone}
+                    >
+                      {qualificationHistoryLoading ? (
+                        <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Loading qualification history...
+                        </div>
+                      ) : qualificationHistoryError ? (
+                        <p className="text-sm text-red-600 dark:text-red-400">
+                          Failed to load qualification history.
+                        </p>
+                      ) : qualificationHistory.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">
+                          No qualification details have been submitted yet.
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          {qualificationHistory.map((entry: any) => (
+                            <div
+                              key={entry.id}
+                              className="rounded-lg border border-slate-200 p-3 dark:border-slate-700"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                                    {entry.form_name || "Qualification Form"}
+                                  </p>
+                                  <p className="mt-0.5 text-xs text-muted-foreground">
+                                    Version {entry.form_version ?? "—"}
+                                    {" · "}
+                                    Submitted by {entry.submitted_by ? `User #${entry.submitted_by}` : "—"}
+                                  </p>
+                                </div>
+                                <span className="text-xs text-muted-foreground">
+                                  {fmtDateTime(entry.submitted_at)}
+                                </span>
+                              </div>
+
+                              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                                {Object.entries(entry.answers ?? {}).map(([key, value]) => {
+                                  const label = key
+                                    .replace(/_/g, " ")
+                                    .replace(/\b\w/g, (char) => char.toUpperCase());
+                                  const displayValue =
+                                    value == null || value === ""
+                                      ? "—"
+                                      : Array.isArray(value)
+                                        ? value.join(", ")
+                                        : typeof value === "object"
+                                          ? JSON.stringify(value)
+                                          : String(value);
+
+                                  return (
+                                    <div key={key} className="min-w-0">
+                                      <p className="text-[11px] text-muted-foreground">{label}</p>
+                                      <p className="wrap-break-word text-sm font-medium text-slate-800 dark:text-slate-100">
+                                        {displayValue}
+                                      </p>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </Section>
+                  )}
 
                   <Section title="Notes" icon={StickyNote} tone={overviewTone}>
                     {p.message ? (

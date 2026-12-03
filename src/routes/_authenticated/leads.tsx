@@ -51,10 +51,13 @@ import {
 import { toast } from "sonner";
 import { Lead360Dialog } from "@/components/leads/Lead360Dialog";
 import { ExportLeadsDialog } from "@/components/leads/ExportLeadsDialog";
+import { LeadQualificationDialog } from "@/components/leads/LeadQualificationDialog";
+import { LeadQualificationFormBuilderDialog } from "@/components/leads/LeadQualificationFormBuilderDialog";
 
 const VALID_STATUSES = ["new", "attempt_to_call", "call_again", "contacted", "qualified", "proposal_sent", "won", "lost"];
 
 const PRIORITY_TAG = "priority";
+
 const MANAGER_ROLES = ["manager", "sales_manager"];
 const EXECUTIVE_ROLES = ["executive", "sales_executive"];
 const STATUS_OPTIONS = [
@@ -650,6 +653,10 @@ const renameLeadStatus = useMutation({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const [view360Id, setView360Id] = useState<number | null>(null);
+  const [qualificationLead, setQualificationLead] = useState<Lead | null>(null);
+  const [qualificationOpen, setQualificationOpen] = useState(false);
+  const [qualificationBuilderOpen, setQualificationBuilderOpen] = useState(false);
+  const [qualificationQueue, setQualificationQueue] = useState<Lead[]>([]);
 
   const [scheduleFor, setScheduleFor] = useState<Lead | null>(null);
   const [scheduleForm, setScheduleForm] = useState<ScheduleForm>(emptyScheduleForm);
@@ -768,6 +775,7 @@ const renameLeadStatus = useMutation({
   const canBulk = !isSuperadmin && (isAdminOrManager || isExecutive);
   const canAssign = !isSuperadmin && (isAdminRole || isManagerRole);
   const canQuickAct = !isSuperadmin;
+  const canChangeStatus = true;
 
   // const assignableUsers = useMemo(() => {
   //   const allowed = isAdminRole
@@ -1034,6 +1042,7 @@ const renameLeadStatus = useMutation({
       id: number;
       payload: UpdateLeadPayload;
       customFields?: Record<string, any>;
+      qualifyAfterSave?: boolean;
     }) => {
       const numericValue = toNumber(payload.value);
       const saved = await apiFetch<Lead>(`/api/v1/leads/${id}`, {
@@ -1089,13 +1098,19 @@ const renameLeadStatus = useMutation({
       } catch (err) { console.error("[leads] sync contact failed:", err); }
       return updated;
     },
-    onSuccess: () => {
+    onSuccess: (updated, variables) => {
       toast.success("Lead updated");
       setEditingLead(null);
       setEditForm(null);
       invalidateLeadRelated();
       qc.invalidateQueries({ queryKey: ["lead-360"] });
       qc.invalidateQueries({ queryKey: ["companies-lite"] });
+
+      if (variables.qualifyAfterSave) {
+        setQualificationQueue([]);
+        setQualificationLead(updated);
+        setQualificationOpen(true);
+      }
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to update lead");
@@ -1191,10 +1206,18 @@ const renameLeadStatus = useMutation({
   const handleUpdateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite || !editingLead || !editForm) return;
+
+    const shouldQualify =
+      String(editForm.status).trim().toLowerCase() === "qualified" &&
+      String(editingLead.status).trim().toLowerCase() !== "qualified";
+
     updateLead.mutate({
       id: editingLead.id,
-      payload: editForm,
+      payload: shouldQualify
+        ? { ...editForm, status: editingLead.status }
+        : editForm,
       customFields: editingLead.custom_fields,
+      qualifyAfterSave: shouldQualify,
     });
   };
 
@@ -1387,7 +1410,9 @@ const renameLeadStatus = useMutation({
           {canWrite && (
             <Dialog open={createOpen} onOpenChange={setCreateOpen}>
               <DialogTrigger asChild>
-                <Button className="h-9 rounded-lg bg-blue-600 text-white shadow-sm hover:bg-blue-700">
+                <Button
+                  className="h-9 rounded-lg bg-blue-600 text-white shadow-sm hover:bg-blue-700"
+                >
                   <Plus className="mr-2 h-4 w-4" />
                   Create Lead
                 </Button>
@@ -1620,15 +1645,33 @@ const renameLeadStatus = useMutation({
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent>
                       {STATUS_OPTIONS.map((s) => (
-  <DropdownMenuItem
-    key={s.value}
-    onClick={() =>
-      bulkAction.mutate({ kind: "status", leads: selectedLeads, value: s.value })
-    }
-  >
-    {statusLabel(s.value, statusLabels)}
-  </DropdownMenuItem>
-))}
+                        <DropdownMenuItem
+                          key={s.value}
+                          onClick={() => {
+                            if (s.value === "qualified") {
+                              const pendingLeads = selectedLeads.filter(
+                                (lead) => String(lead.status).trim().toLowerCase() !== "qualified"
+                              );
+
+                              if (pendingLeads.length === 0) {
+                                toast.info("All selected leads are already qualified.");
+                                return;
+                              }
+
+                              setQualificationQueue(pendingLeads.slice(1));
+                              setQualificationLead(pendingLeads[0]);
+                              setQualificationOpen(true);
+                              setSelectedIds(new Set());
+                              return;
+                            }
+
+                            setQualificationQueue([]);
+                            bulkAction.mutate({ kind: "status", leads: selectedLeads, value: s.value });
+                          }}
+                        >
+                          {statusLabel(s.value, statusLabels)}
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
 
@@ -1959,7 +2002,7 @@ const renameLeadStatus = useMutation({
 
                       {/* ⭐ STATUS — clickable dropdown */}
                       <TableCell className="text-left" onClick={(e) => e.stopPropagation()}>
-                        {canQuickAct ? (
+                        {canChangeStatus ? (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button type="button" className={CELL_TRIGGER + " rounded-full p-0.5"} title="Change status">
@@ -2043,13 +2086,20 @@ const renameLeadStatus = useMutation({
           <button
             type="button"
             onClick={() => {
-              if (lead.status !== s.value) {
-                changeStatus.mutate({
-                  id: lead.id,
-                  status: s.value,
-                });
-              }
-            }}
+  if (lead.status === s.value) return;
+
+  if (s.value === "qualified") {
+    setQualificationQueue([]);
+    setQualificationLead(lead);
+    setQualificationOpen(true);
+    return;
+  }
+
+  changeStatus.mutate({
+    id: lead.id,
+    status: s.value,
+  });
+}}
             className={`${PILL_ITEM} min-w-0 flex-1`}
           >
             <MenuPill
@@ -2713,7 +2763,60 @@ const renameLeadStatus = useMutation({
         onOpenChange={setImportGuideOpen}
         onChooseFile={() => { setImportGuideOpen(false); handleImportClick(); }}
       />
+      <LeadQualificationDialog
+        open={qualificationOpen}
+        onOpenChange={setQualificationOpen}
+        lead={qualificationLead}
+        onSubmitted={() => {
+          invalidateLeadRelated();
 
+          if (qualificationQueue.length > 0) {
+            const [nextLead, ...remainingLeads] = qualificationQueue;
+            setQualificationQueue(remainingLeads);
+            setQualificationLead(nextLead);
+            setQualificationOpen(true);
+          } else {
+            setQualificationLead(null);
+            setQualificationQueue([]);
+          }
+        }}
+        onConfigure={() => {
+          if (!qualificationLead?.tenant_id) {
+            toast.error("Tenant information is missing for this lead.");
+            return;
+          }
+          setQualificationOpen(false);
+          setQualificationBuilderOpen(true);
+        }}
+        onCustomize={() => {
+          if (!qualificationLead?.tenant_id) {
+            toast.error("Tenant information is missing for this lead.");
+            return;
+          }
+          setQualificationOpen(false);
+          setQualificationBuilderOpen(true);
+        }}
+      />
+      <LeadQualificationFormBuilderDialog
+        open={qualificationBuilderOpen}
+        onOpenChange={(nextOpen) => {
+          setQualificationBuilderOpen(nextOpen);
+          if (!nextOpen && qualificationLead) {
+            setQualificationOpen(true);
+          }
+        }}
+        tenantId={qualificationLead?.tenant_id ?? null}
+        onSaved={() => {
+          qc.invalidateQueries({
+            queryKey: ["lead-qualification-active", qualificationLead?.tenant_id],
+          });
+          qc.invalidateQueries({
+            queryKey: ["lead-qualification-configuration-status", qualificationLead?.tenant_id],
+          });
+          setQualificationBuilderOpen(false);
+          setQualificationOpen(true);
+        }}
+      />
       {/* ⭐ 360° Lead View — right-side panel (see components/leads/Lead360Dialog.tsx) */}
       <Lead360Dialog
         leadId={view360Id}

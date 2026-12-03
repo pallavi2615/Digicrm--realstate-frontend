@@ -85,41 +85,6 @@ export type CmsPageSeoFilters = {
   page_size?: number;
 };
 
-<<<<<<< HEAD
-export type PageSeoPrerenderResponse = {
-  success: boolean;
-  message: string;
-  page_path: string;
-  title: string;
-  canonical_url: string;
-};
-
-export type PageSeoPrerenderAllResult =
-  | {
-      success: true;
-      page_path: string;
-      title: string;
-      canonical_url: string;
-    }
-  | {
-      success: false;
-      page_path: string;
-      error: string;
-    };
-
-export type PageSeoPrerenderAllResponse = {
-  success: boolean;
-  message: string;
-  summary: {
-    total: number;
-    generated: number;
-    failed: number;
-  };
-  results: PageSeoPrerenderAllResult[];
-};
-
-=======
->>>>>>> 928ed6e23e5513d6062cf6be5d3b9bd2b9a2b8ed
 type RouteModule = {
   Route?: {
     path?: string;
@@ -171,13 +136,8 @@ function getPublicRoutePaths(): string[] {
       (route): route is NonNullable<RouteModule["Route"]> =>
         Boolean(
           route &&
-<<<<<<< HEAD
-            typeof route.path === "string" &&
-            typeof route.options?.component === "function",
-=======
           typeof route.path === "string" &&
           typeof route.options?.component === "function",
->>>>>>> 928ed6e23e5513d6062cf6be5d3b9bd2b9a2b8ed
         ),
     )
     .filter((route) => {
@@ -351,32 +311,3 @@ export async function getPublicPageSeo(
     `/api/v1/cms/public/page-seo?path=${encodeURIComponent(normalizedPath)}`,
   );
 }
-<<<<<<< HEAD
-
-/**
- * Generate static HTML for an individual SEO record.
- */
-export async function prerenderPageSeo(
-  id: string,
-): Promise<PageSeoPrerenderResponse> {
-  return apiFetch<PageSeoPrerenderResponse>(
-    `/api/v1/cms/page-seo/${id}/prerender`,
-    {
-      method: "POST",
-    },
-  );
-}
-
-/**
- * Generate static HTML for all active SEO records.
- */
-export async function prerenderAllPageSeo(): Promise<PageSeoPrerenderAllResponse> {
-  return apiFetch<PageSeoPrerenderAllResponse>(
-    "/api/v1/cms/page-seo/prerender-all",
-    {
-      method: "POST",
-    },
-  );
-}
-=======
->>>>>>> 928ed6e23e5513d6062cf6be5d3b9bd2b9a2b8ed

@@ -35,6 +35,7 @@ export interface Property {
   id: number;
   uuid: string;
   project_id?: number | null;
+  re_owner_id?: number | null;
   title: string;
   tower?: string | null;
   floor_no?: number | null;
@@ -60,12 +61,16 @@ export interface Property {
   status: string;
   listing_type?: string | null;
   images?: any[];
+  /** Additional tenant-configured property attributes used by matching. */
+  custom_fields?: Record<string, any> | null;
   created_at: string;
 }
 
 export interface Client {
   id: number;
   uuid: string;
+  /** Shared CRM Lead linked to this Real Estate profile, when available. */
+  lead_id?: number | null;
   full_name: string;
   phone?: string | null;
   alt_phone?: string | null;
@@ -79,6 +84,15 @@ export interface Client {
   bhk?: number | null;
   budget_min?: string | null;
   budget_max?: string | null;
+  size_min?: string | null;
+  possession_pref?: string | null;
+  purpose?: string | null;
+  timeline_days?: number | null;
+  loan_required?: boolean | null;
+  down_payment?: string | null;
+  requirement?: string | null;
+  /** Additional qualification fields such as occupant_type and pets. */
+  custom_fields?: Record<string, any> | null;
   status: string;
   temperature?: string | null;
   lost_reason?: string | null;
@@ -134,11 +148,16 @@ export interface SiteVisit {
   project_id?: number | null;
   deal_id?: number | null;
   scheduled_at?: string | null;
+  agent_name?: string | null;
+  meeting_point?: string | null;
   checkin_at?: string | null;
   checkout_at?: string | null;
+  checkin_method?: string | null;
+  lat?: number | string | null;
+  lng?: number | string | null;
   status: string;
   interest?: number | null;
-  feedback?: Record<string, any>;
+  feedback?: Record<string, any> | null;
   notes?: string | null;
   next_action?: string | null;
   ai_summary?: string | null;
@@ -190,6 +209,34 @@ export interface ChannelPartner {
   commission_pct: string;
   is_active: boolean;
   created_at: string;
+}
+
+export interface Owner {
+  id: number;
+  tenant_id: number;
+  uuid: string;
+  full_name: string;
+  owner_type: string;
+  phone: string;
+  alternate_phone?: string | null;
+  email?: string | null;
+  whatsapp?: string | null;
+  address?: string | null;
+  city?: string | null;
+  locality?: string | null;
+  ownership_type: string;
+  brokerage_type: string;
+  brokerage_value?: string | number | null;
+  brokerage_notes?: string | null;
+  preferred_tenant_type?: string | null;
+  allows_non_veg: boolean;
+  allows_pets: boolean;
+  source?: string | null;
+  assigned_agent_id?: number | null;
+  status: string;
+  notes?: string | null;
+  created_at: string;
+  updated_at?: string | null;
 }
 
 export interface Commission {
@@ -268,9 +315,31 @@ export const deleteProject = (id: number) =>
 // ---------------------------------------------------------------------------
 // PROPERTIES
 // ---------------------------------------------------------------------------
-export const listProperties = (params?: Record<string, any>) => {
-  const qs = params ? "?" + new URLSearchParams(params).toString() : "";
-  return apiFetch<Property[]>(`/api/v1/realestate/properties${qs}`);
+export interface PropertiesListParams {
+  search?: string;
+  status?: string;
+  city?: string;
+  project_id?: number;
+  page?: number;
+  page_size?: number;
+  // Legacy offset pagination for older callers.
+  skip?: number;
+  limit?: number;
+}
+
+export const listProperties = (params: PropertiesListParams = {}) => {
+  const query = new URLSearchParams();
+
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      query.set(key, String(value));
+    }
+  });
+
+  const qs = query.toString();
+  return apiFetch<PaginatedResponse<Property>>(
+    `/api/v1/realestate/properties${qs ? `?${qs}` : ""}`,
+  );
 };
 
 export const getProperty = (id: number) =>
@@ -397,9 +466,51 @@ export const bookDeal = (id: number, channelPartnerId?: number) => {
 // ---------------------------------------------------------------------------
 // SITE VISITS
 // ---------------------------------------------------------------------------
-export const listSiteVisits = (params?: Record<string, any>) => {
-  const qs = params ? "?" + new URLSearchParams(params).toString() : "";
-  return apiFetch<SiteVisit[]>(`/api/v1/realestate/site-visits${qs}`);
+export interface SiteVisitListParams {
+  page?: number;
+  page_size?: number;
+  search?: string;
+  status?: string;
+  agent_name?: string;
+  interest?: number;
+  scheduled_from?: string;
+  scheduled_to?: string;
+  upcoming_only?: boolean;
+  sort_by?: "scheduled_at" | "created_at" | "interest" | "customer" | "property";
+  sort_order?: "asc" | "desc";
+  deal_id?: number;
+  property_id?: number;
+  client_id?: number;
+}
+
+export interface SiteVisitListMeta {
+  page: number;
+  page_size: number;
+  total_items: number;
+  total_pages: number;
+  available_agents: string[];
+}
+
+export interface PaginatedSiteVisits {
+  items: SiteVisit[];
+  meta: SiteVisitListMeta;
+}
+
+export const listSiteVisits = (params: SiteVisitListParams = {}) => {
+  const searchParams = new URLSearchParams();
+
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== "") {
+      searchParams.set(key, String(value));
+    }
+  });
+
+  const queryString = searchParams.toString();
+  const qs = queryString ? `?${queryString}` : "";
+
+  return apiFetch<PaginatedSiteVisits>(
+    `/api/v1/realestate/site-visits${qs}`
+  );
 };
 
 export const createSiteVisit = (body: Partial<SiteVisit>) =>
@@ -415,7 +526,11 @@ export const updateSiteVisit = (id: number, body: Partial<SiteVisit>) =>
   });
 
 export const checkInVisit = (id: number, lat?: number, lng?: number) => {
-  const qs = lat && lng ? `?lat=${lat}&lng=${lng}` : "";
+  // Coordinates can legitimately be 0 (for example, on the equator or prime meridian).
+  const hasCoordinates = lat !== undefined && lat !== null && lng !== undefined && lng !== null;
+  const qs = hasCoordinates
+    ? `?${new URLSearchParams({ lat: String(lat), lng: String(lng) }).toString()}`
+    : "";
   return apiFetch<SiteVisit>(`/api/v1/realestate/site-visits/${id}/check-in${qs}`, {
     method: "POST",
   });
@@ -430,6 +545,11 @@ export const submitVisitFeedback = (id: number, body: Partial<SiteVisit>) =>
   apiFetch<SiteVisit>(`/api/v1/realestate/site-visits/${id}/feedback`, {
     method: "POST",
     body: JSON.stringify(body),
+  });
+
+export const deleteSiteVisit = (id: number) =>
+  apiFetch<void>(`/api/v1/realestate/site-visits/${id}`, {
+    method: "DELETE",
   });
 
 // ---------------------------------------------------------------------------
@@ -486,6 +606,73 @@ export const verifyDocument = (
     method: "POST",
   });
 };
+
+// ---------------------------------------------------------------------------
+// OWNERS
+// ---------------------------------------------------------------------------
+export interface OwnersListParams {
+  search?: string;
+  status?: "active" | "inactive" | "deleted";
+  city?: string;
+  locality?: string;
+  assigned_agent_id?: number;
+  page?: number;
+  page_size?: number;
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  meta: {
+    total: number;
+    page: number;
+    page_size: number;
+    total_pages: number;
+    has_next: boolean;
+    has_previous: boolean;
+  };
+}
+
+export const listOwners = (params: OwnersListParams = {}) => {
+  const query = new URLSearchParams();
+
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      query.set(key, String(value));
+    }
+  });
+
+  const qs = query.toString();
+  return apiFetch<PaginatedResponse<Owner>>(
+    `/api/v1/realestate/owners${qs ? `?${qs}` : ""}`,
+  );
+};
+
+export const getOwner = (id: number) =>
+  apiFetch<Owner>(`/api/v1/realestate/owners/${id}`);
+
+export const listOwnerProperties = (ownerId: number) =>
+  apiFetch<Property[]>(`/api/v1/realestate/owners/${ownerId}/properties`);
+
+export const createOwner = (body: Partial<Owner>) =>
+  apiFetch<Owner>("/api/v1/realestate/owners", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const updateOwner = (id: number, body: Partial<Owner>) =>
+  apiFetch<Owner>(`/api/v1/realestate/owners/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+
+// Owner lifecycle actions use PATCH so status changes remain explicit and
+// preserve the owner record and its property/deal relationships.
+export const setOwnerStatus = (id: number, status: "active" | "inactive" | "deleted") =>
+  updateOwner(id, { status });
+
+export const activateOwner = (id: number) => setOwnerStatus(id, "active");
+export const deactivateOwner = (id: number) => setOwnerStatus(id, "inactive");
+export const archiveOwner = (id: number) => setOwnerStatus(id, "deleted");
 
 // ---------------------------------------------------------------------------
 // CHANNEL PARTNERS
