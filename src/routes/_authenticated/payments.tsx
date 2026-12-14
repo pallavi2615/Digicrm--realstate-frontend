@@ -12,15 +12,15 @@ import {
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import { usePermissions } from "@/contexts/PermissionsContext";
+import { useCurrency } from "@/hooks/use-currency";
 
 export const Route = defineRoute("/_authenticated/payments")({
   component: PaymentsPage,
 });
 
-const inr = (n: number) => "£" + Number(n || 0).toLocaleString("en-GB");
-
 function PaymentsPage() {
   const queryClient = useQueryClient();
+  const { format: formatCurrency, currency_symbol } = useCurrency();
   const { permissions, loading: permsLoading } = usePermissions();
 
   console.log("🔵 PAYMENTS PAGE DEBUG:", {
@@ -130,19 +130,19 @@ function PaymentsPage() {
         <Card>
           <CardContent className="pt-4">
             <div className="text-xs text-slate-500 uppercase mb-1">Money in</div>
-            <div className="text-2xl font-bold">{inr(stats?.money_in)}</div>
+            <div className="text-2xl font-bold">{formatCurrency(stats?.money_in)}</div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="pt-4">
             <div className="text-xs text-slate-500 uppercase mb-1">Money out</div>
-            <div className="text-2xl font-bold">{inr(stats?.money_out)}</div>
+            <div className="text-2xl font-bold">{formatCurrency(stats?.money_out)}</div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="pt-4">
             <div className="text-xs text-slate-500 uppercase mb-1">Net</div>
-            <div className="text-2xl font-bold">{inr(stats?.net)}</div>
+            <div className="text-2xl font-bold">{formatCurrency(stats?.net)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -150,7 +150,7 @@ function PaymentsPage() {
             <div className="text-xs text-slate-500 uppercase mb-1">
               Bank balance (incl. opening)
             </div>
-            <div className="text-2xl font-bold">{inr(stats?.bank_balance)}</div>
+            <div className="text-2xl font-bold">{formatCurrency(stats?.bank_balance)}</div>
           </CardContent>
         </Card>
       </div>
@@ -201,7 +201,7 @@ function PaymentsPage() {
 
               <Input
                 type="number"
-                placeholder="Amount ₹"
+                placeholder={`Amount (${currency_symbol})`}
                 value={form.amount}
                 onChange={(e) => setForm({ ...form, amount: e.target.value })}
                 className="w-40"
@@ -289,7 +289,7 @@ function PaymentsPage() {
                     <td className={`px-4 py-3 text-right font-medium ${
                       e.direction === "in" ? "text-blue-600" : "text-red-600"
                     }`}>
-                      {e.direction === "in" ? "+" : "-"}{inr(e.amount)}
+                      {e.direction === "in" ? "+" : "-"}{formatCurrency(e.amount)}
                     </td>
                   </tr>
                 ))}

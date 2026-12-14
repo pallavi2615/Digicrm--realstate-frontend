@@ -1698,6 +1698,8 @@ export function OnboardingPage() {
   const [seats, setSeats] = useState("5");
   const [teamName, setTeamName] = useState("");
   const [stages, setStages] = useState<string[]>([]);
+  const [followups, setFollowups] = useState(true);
+  const [integrations, setIntegrations] = useState<string[]>([]);
 
   const stageRefs = useRef<(HTMLInputElement | null)[]>([]);
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
@@ -1766,11 +1768,17 @@ export function OnboardingPage() {
 
   const saveStep = async (i: number) => {
     let payload: any = {};
-    if (i === 0) payload = { workspace_name: workspaceName, legal_name: legalName, country, currency, timezone, preferred_language: language, date_format: dateFormat, phone: `${phoneCode} ${phone}`.trim(), postal_code: postalCode, configured_tax: parseInt(tax, 10), business_address: address };
+    if (i === 0) payload = { workspace_name: workspaceName, legal_name: legalName, country, currency: countryData?.currency || currency, timezone, preferred_language: language, date_format: dateFormat, phone: `${phoneCode} ${phone}`.trim(), postal_code: postalCode, configured_tax: parseInt(tax, 10), business_address: address };
     if (i === 1) payload = { industry, business_type: businessType };
     if (i === 2) payload = { modules };
     if (i === 3) payload = { primary_color: primaryColor, secondary_color: secondaryColor, record_name: recordName, record_name_plural: recordPlural, logo };
-    if (i === 4) payload = { requested_seats: parseInt(seats, 10), initial_team_name: teamName, pipeline_stages: stages };
+    if (i === 4) payload = {
+      requested_seats: parseInt(seats, 10),
+      initial_team_name: teamName.trim() || null,
+      pipeline_stages: stages,
+      enable_followup_workflows: followups,
+      integrations,
+    };
 
     if (targetTenantId) {
       return apiFetch(`/api/v1/tenant/${targetTenantId}/step-${i + 1}`, {
@@ -1847,7 +1855,10 @@ export function OnboardingPage() {
           setWorkspaceName(s1.workspace_name ?? "");
           setLegalName(s1.legal_name ?? "");
           setCountry(s1.country ?? "");
-          setCurrency(s1.currency ?? "");
+          const selectedCountry = cs.find((item) => item.name === s1.country);
+          // Country master data is authoritative; do not restore a stale
+          // currency saved for a different country in an older draft.
+          setCurrency(selectedCountry?.currency ?? s1.currency ?? "");
           setTimezone(s1.timezone ?? "");
           setLanguage(s1.language ?? "");
           setDateFormat(s1.date_format ?? "");
@@ -1890,6 +1901,8 @@ export function OnboardingPage() {
           setSeats(String(s5.requested_seats ?? 5));
           setTeamName(s5.initial_team_name ?? "");
           if (s5.pipeline_stages?.length) setStages(s5.pipeline_stages);
+          setFollowups(s5.enable_followup_workflows ?? true);
+          setIntegrations(Array.isArray(s5.integrations) ? s5.integrations : []);
         }
 
         setStep(!s1 ? 0 : !s2 ? 1 : !s3 ? 2 : !s4 ? 3 : LAST);

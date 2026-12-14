@@ -95,18 +95,25 @@ const emptyForm: VisitForm = {
 
 const statusOptions = ["Scheduled", "Arrived", "Completed", "Cancelled", "No Show"];
 
+// The Real Estate API stores timestamps as naive UTC. Mark naive API values
+// as UTC before parsing; otherwise browsers incorrectly interpret them as IST.
+function parseApiDate(value?: string | null): Date | null {
+  if (!value) return null;
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const date = new Date(hasTimezone ? value : `${value}Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 function toLocalDateTime(value?: string | null) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
+  const date = parseApiDate(value);
+  if (!date) return "";
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
   return local.toISOString().slice(0, 16);
 }
 
 function formatDateTime(value?: string | null) {
-  if (!value) return "Not scheduled";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
+  const date = parseApiDate(value);
+  return !date
     ? "Not scheduled"
     : date.toLocaleString("en-IN", {
         day: "2-digit",
@@ -130,6 +137,9 @@ function VisitsPage() {
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [form, setForm] = useState<VisitForm>(emptyForm);
   const [feedbackVisit, setFeedbackVisit] = useState<VisitWithDetails | null>(null);
+  const [selectedVisit, setSelectedVisit] = useState<VisitWithDetails | null>(null);
+  const [checkinPlace, setCheckinPlace] = useState<string>("");
+  const [checkoutPlace, setCheckoutPlace] = useState<string>("");
   const [feedback, setFeedback] = useState({
     interest: "3",
     notes: "",
@@ -141,6 +151,48 @@ function VisitsPage() {
   const [deleteVisit, setDeleteVisit] = useState<VisitWithDetails | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const resolvePlace = async (lat?: number | string | null, lng?: number | string | null) => {
+      if (lat == null || lng == null || lat === "" || lng === "") return "";
+      const latitude = Number(lat);
+      const longitude = Number(lng);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return "";
+      try {
+        const params = new URLSearchParams({
+          format: "jsonv2",
+          lat: String(latitude),
+          lon: String(longitude),
+          zoom: "18",
+          addressdetails: "1",
+        });
+        const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`, {
+          headers: { Accept: "application/json" },
+        });
+        if (!response.ok) return "";
+        const data = await response.json();
+        return typeof data?.display_name === "string" ? data.display_name : "";
+      } catch {
+        return "";
+      }
+    };
+
+    setCheckinPlace("");
+    setCheckoutPlace("");
+    if (selectedVisit) {
+      Promise.all([
+        resolvePlace((selectedVisit as any).lat, (selectedVisit as any).lng),
+        resolvePlace((selectedVisit as any).checkout_lat, (selectedVisit as any).checkout_lng),
+      ]).then(([checkin, checkout]) => {
+        if (!cancelled) {
+          setCheckinPlace(checkin);
+          setCheckoutPlace(checkout);
+        }
+      });
+    }
+    return () => { cancelled = true; };
+  }, [selectedVisit?.id, (selectedVisit as any)?.lat, (selectedVisit as any)?.lng, (selectedVisit as any)?.checkout_lat, (selectedVisit as any)?.checkout_lng]);
 
   // The URL is the source of truth for every listing filter and page setting.
   const search = searchParams.get("search") ?? "";
@@ -215,9 +267,10 @@ function VisitsPage() {
 
   // KPI values reflect the currently loaded server page; aggregate KPI endpoints are not part of this API response.
   const todayKey = new Date().toDateString();
-  const todayCount = visits.filter(
-    (visit) => visit.scheduled_at && new Date(visit.scheduled_at).toDateString() === todayKey,
-  ).length;
+  const todayCount = visits.filter((visit) => {
+    const scheduled = parseApiDate(visit.scheduled_at);
+    return scheduled?.toDateString() === todayKey;
+  }).length;
   const scheduledCount = visits.filter((visit) => visit.status === "Scheduled").length;
   const arrivedCount = visits.filter((visit) => visit.status === "Arrived").length;
   const completedCount = visits.filter((visit) => visit.status === "Completed").length;
@@ -319,32 +372,84 @@ function VisitsPage() {
     }
   };
 
-  const doCheckIn = (visit: VisitWithDetails) => {
-    const save = async (lat?: number, lng?: number) => {
-      try {
-        await checkInVisit(visit.id, lat, lng);
-        toast.success(lat !== undefined ? "GPS check-in recorded." : "Manual check-in recorded.");
-        refreshVisits();
-      } catch (error: any) {
-        toast.error(error?.message || "Could not check in to this visit.");
+  const captureVisitLocation = (): Promise<{ lat: number; lng: number; accuracy: number } | undefined> =>
+    new Promise((resolve) => {
+      if (!navigator.geolocation) {
+        toast.warning("Location services are unavailable. The visit action will be recorded without GPS.");
+        resolve(undefined);
+        return;
       }
-    };
+      let finished = false;
+      let fallbackStarted = false;
+      let timer: number | undefined;
+      const finish = (fix?: { lat: number; lng: number; accuracy: number }) => {
+        if (finished) return;
+        finished = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        resolve(fix);
+      };
+      const accept = (position: GeolocationPosition, approximate = false) => {
+        if (finished) return false;
+        const { latitude, longitude, accuracy } = position.coords;
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false;
+        const fix = { lat: latitude, lng: longitude, accuracy: Number.isFinite(accuracy) ? accuracy : 0 };
+        if (approximate || fix.accuracy > 100) {
+          toast.info(`Using the available location estimate (±${Math.round(fix.accuracy)} m).`);
+        }
+        finish(fix);
+        return true;
+      };
+      const fallback = () => {
+        if (finished || fallbackStarted) return;
+        fallbackStarted = true;
+        navigator.geolocation.getCurrentPosition(
+          (position) => accept(position, true),
+          () => {
+            toast.warning("GPS could not provide a location quickly. Recording the visit action without coordinates.");
+            finish(undefined);
+          },
+          { enableHighAccuracy: false, maximumAge: 120000, timeout: 1800 },
+        );
+      };
+      try {
+        // Use the device's recent fused/network location first; don't wait for a 20–25s GPS watch.
+        navigator.geolocation.getCurrentPosition(
+          (position) => accept(position),
+          () => fallback(),
+          { enableHighAccuracy: false, maximumAge: 60000, timeout: 2500 },
+        );
+        timer = window.setTimeout(() => {
+          if (!finished && !fallbackStarted) fallback();
+        }, 2600);
+        // Hard stop: never leave check-in/check-out waiting on GPS indefinitely.
+        window.setTimeout(() => {
+          if (!finished) {
+            toast.warning("Location lookup timed out. Recording the visit action without GPS.");
+            finish(undefined);
+          }
+        }, 4800);
+      } catch {
+        toast.warning("Could not start location services. Recording without GPS.");
+        finish(undefined);
+      }
+    });
 
-    if (!navigator.geolocation) {
-      void save();
-      return;
+  const doCheckIn = async (visit: VisitWithDetails) => {
+    const location = await captureVisitLocation();
+    try {
+      await checkInVisit(visit.id, location?.lat, location?.lng);
+      toast.success(location ? "GPS check-in recorded." : "Manual check-in recorded.");
+      refreshVisits();
+    } catch (error: any) {
+      toast.error(error?.message || "Could not check in to this visit.");
     }
-    navigator.geolocation.getCurrentPosition(
-      (position) => void save(position.coords.latitude, position.coords.longitude),
-      () => void save(),
-      { timeout: 8000, maximumAge: 30000 },
-    );
   };
 
   const doCheckOut = async (visit: VisitWithDetails) => {
+    const location = await captureVisitLocation();
     try {
-      await checkOutVisit(visit.id);
-      toast.success("Check-out recorded.");
+      await checkOutVisit(visit.id, location?.lat, location?.lng);
+      toast.success(location ? "GPS check-out recorded." : "Manual check-out recorded.");
       refreshVisits();
     } catch (error: any) {
       toast.error(error?.message || "Could not check out of this visit.");
@@ -526,7 +631,20 @@ function VisitsPage() {
             const canFeedback = Boolean(visit.checkout_at && visit.status !== "Completed" && visit.status !== "Cancelled");
 
             return (
-              <div key={visit.id} className="rounded-lg border p-3 md:p-4 space-y-3">
+              <div
+                key={visit.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`View details for visit ${visit.id}`}
+                onClick={() => setSelectedVisit(visit)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setSelectedVisit(visit);
+                  }
+                }}
+                className="rounded-lg border p-3 md:p-4 space-y-3 cursor-pointer hover:bg-muted/30 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -542,7 +660,11 @@ function VisitsPage() {
                       {visit.meeting_point && <span>Meeting point: {visit.meeting_point}</span>}
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-1 lg:justify-end">
+                  <div
+                    className="flex flex-wrap gap-1 lg:justify-end"
+                    onClick={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => event.stopPropagation()}
+                  >
                     {visit.status === "Scheduled" && (
                       <Button size="sm" variant="ghost" onClick={() => sendReminder(visit)}>
                         <MessageCircle className="h-3.5 w-3.5 mr-1" />Remind
@@ -620,6 +742,72 @@ function VisitsPage() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={Boolean(selectedVisit)} onOpenChange={(open) => { if (!open) setSelectedVisit(null); }}>
+        <DialogContent className="fixed right-0 top-0 left-auto translate-x-0 translate-y-0 h-[100dvh] w-full max-w-xl rounded-none sm:rounded-l-xl sm:rounded-r-none overflow-y-auto p-0">
+          <div className="p-6 space-y-5">
+            <DialogHeader>
+              <DialogTitle>Site visit details</DialogTitle>
+              <DialogDescription>
+                {selectedVisit ? `Visit #${selectedVisit.id} · ${formatDateTime(selectedVisit.scheduled_at)}` : "Visit information"}
+              </DialogDescription>
+            </DialogHeader>
+            {selectedVisit && (() => {
+              const detailLead = leadById.get(selectedVisit.client_id ?? -1);
+              const detailProperty = propertyById.get(selectedVisit.property_id ?? -1);
+              const coordinateText = (lat?: number | null, lng?: number | null) =>
+                lat != null && lng != null ? `${lat}, ${lng}` : "Location unavailable";
+              const mapUrl = (lat?: number | null, lng?: number | null) =>
+                lat != null && lng != null ? `https://www.google.com/maps?q=${lat},${lng}` : null;
+              return (
+                <div className="space-y-4 text-sm">
+                  <div className="rounded-lg border p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-semibold">{detailLead?.full_name || "Customer not available"}</h3>
+                      <Badge variant={statusVariant(selectedVisit.status)}>{selectedVisit.status}</Badge>
+                    </div>
+                    <p className="text-muted-foreground">{detailLead?.phone || detailLead?.email || "No customer contact"}</p>
+                    <p><span className="text-muted-foreground">Property: </span>{detailProperty?.title || "No property linked"}</p>
+                    <p><span className="text-muted-foreground">Agent: </span>{selectedVisit.agent_name || "Not assigned"}</p>
+                    <p><span className="text-muted-foreground">Meeting point: </span>{selectedVisit.meeting_point || "Not specified"}</p>
+                    <p><span className="text-muted-foreground">Scheduled: </span>{formatDateTime(selectedVisit.scheduled_at)}</p>
+                  </div>
+                  <div className="rounded-lg border p-4 space-y-3">
+                    <h3 className="font-semibold">Check-in</h3>
+                    <p><span className="text-muted-foreground">Time: </span>{formatDateTime(selectedVisit.checkin_at)}</p>
+                    <p><span className="text-muted-foreground">Method: </span>{selectedVisit.checkin_method || "Not recorded"}</p>
+                    <p><span className="text-muted-foreground">Coordinates: </span>{coordinateText((selectedVisit as any).lat, (selectedVisit as any).lng)}</p>
+                    <p><span className="text-muted-foreground">Approx. location: </span>{checkinPlace || ((selectedVisit as any).lat != null && (selectedVisit as any).lng != null ? "Resolving location…" : "Unavailable")}</p>
+                    {mapUrl((selectedVisit as any).lat, (selectedVisit as any).lng) && (
+                      <a className="text-primary underline underline-offset-4" target="_blank" rel="noreferrer" href={mapUrl((selectedVisit as any).lat, (selectedVisit as any).lng)!}>Open check-in location in Maps</a>
+                    )}
+                  </div>
+                  <div className="rounded-lg border p-4 space-y-3">
+                    <h3 className="font-semibold">Check-out</h3>
+                    <p><span className="text-muted-foreground">Time: </span>{formatDateTime(selectedVisit.checkout_at)}</p>
+                    <p><span className="text-muted-foreground">Method: </span>{(selectedVisit as any).checkout_method || "Not recorded"}</p>
+                    <p><span className="text-muted-foreground">Coordinates: </span>{coordinateText((selectedVisit as any).checkout_lat, (selectedVisit as any).checkout_lng)}</p>
+                    <p><span className="text-muted-foreground">Approx. location: </span>{checkoutPlace || ((selectedVisit as any).checkout_lat != null && (selectedVisit as any).checkout_lng != null ? "Resolving location…" : "Unavailable")}</p>
+                    {mapUrl((selectedVisit as any).checkout_lat, (selectedVisit as any).checkout_lng) && (
+                      <a className="text-primary underline underline-offset-4" target="_blank" rel="noreferrer" href={mapUrl((selectedVisit as any).checkout_lat, (selectedVisit as any).checkout_lng)!}>Open check-out location in Maps</a>
+                    )}
+                  </div>
+                  <div className="rounded-lg border p-4 space-y-2">
+                    <h3 className="font-semibold">Visit outcome</h3>
+                    <p><span className="text-muted-foreground">Interest: </span>{selectedVisit.interest != null ? `${selectedVisit.interest}/5` : "Not rated"}</p>
+                    <p><span className="text-muted-foreground">Notes: </span>{selectedVisit.notes || "No notes"}</p>
+                    <p><span className="text-muted-foreground">Next action: </span>{selectedVisit.next_action || "Not specified"}</p>
+                    <p><span className="text-muted-foreground">Feedback: </span>{selectedVisit.feedback ? JSON.stringify(selectedVisit.feedback) : "No feedback"}</p>
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => setSelectedVisit(null)}>Close</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={Boolean(deleteVisit)} onOpenChange={(open) => { if (!open && !deleting) setDeleteVisit(null); }}>
         <DialogContent className="sm:max-w-md">

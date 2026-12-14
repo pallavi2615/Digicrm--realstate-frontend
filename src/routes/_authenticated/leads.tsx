@@ -46,13 +46,20 @@ import {
   ArrowUp, ArrowDown, Minus, Flame, Sparkles, PhoneCall, BadgeCheck,
   FileText, Trophy, XCircle, MessageSquare, ChevronLeft, ChevronRight,
   ChevronsLeft, ChevronsRight, SlidersHorizontal, CalendarDays, Flag, CircleDot,
-  Eye, Check, Link as LinkIcon, PhoneMissed, PhoneForwarded,
+  Eye, Check, Link as LinkIcon, PhoneMissed, PhoneForwarded, MessageCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Lead360Dialog } from "@/components/leads/Lead360Dialog";
+import { LeadWhatsAppDialog } from "@/components/leads/LeadWhatsAppDialog";
+import { LeadEmailInboxDialog } from "@/components/leads/LeadEmailInboxDialog";
 import { ExportLeadsDialog } from "@/components/leads/ExportLeadsDialog";
 import { LeadQualificationDialog } from "@/components/leads/LeadQualificationDialog";
 import { LeadQualificationFormBuilderDialog } from "@/components/leads/LeadQualificationFormBuilderDialog";
+import {
+  getMyGreeterCallAvailability,
+  initiateGreeterLeadCall,
+} from "@/lib/greeter.api";
+import { getCommunicationIntegrations } from "@/lib/communication.api";
 
 const VALID_STATUSES = ["new", "attempt_to_call", "call_again", "contacted", "qualified", "proposal_sent", "won", "lost"];
 
@@ -576,6 +583,64 @@ function LeadsPage() {
   const isAdminOrManager = role === "admin" || role === "manager" || role === "sales_manager" || isSuperadmin;
   const isExecutive = !isAdminOrManager && role !== "";
 
+  // Greeter availability exposes only the authenticated CRM user's own agent mapping.
+  const { data: greeterMe } = useQuery({
+    queryKey: ["communication", "greeter", "me"],
+    queryFn: getMyGreeterCallAvailability,
+    enabled: !authLoading && Boolean(role),
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const [greeterCallingLeadId, setGreeterCallingLeadId] = useState<number | null>(null);
+
+  const handleGreeterCall = async (lead: Lead) => {
+    if (!greeterMe?.available) {
+      toast.error(
+        greeterMe?.reason || "Greeter calling is not configured for your account."
+      );
+      return;
+    }
+
+    if (greeterCallingLeadId !== null) return;
+
+    setGreeterCallingLeadId(lead.id);
+    try {
+      const result = await initiateGreeterLeadCall(lead.id);
+      toast.success(result.message || "Call request submitted to Greeter.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to submit Greeter call request."
+      );
+    } finally {
+      setGreeterCallingLeadId(null);
+    }
+  };
+
+  // Load tenant channel switches so every WhatsApp entry point on this page
+  // follows Communication Settings, not only the user's CRM role.
+  const { data: communicationIntegrations } = useQuery({
+    queryKey: ["communication", "integrations"],
+    queryFn: getCommunicationIntegrations,
+    enabled: !authLoading && Boolean(role),
+    retry: false,
+    staleTime: 0,
+  });
+  const pipebotEnabled = communicationIntegrations?.items?.some(
+    (integration) => integration.provider === "pipebot" && integration.is_enabled,
+  ) ?? false;
+  const greeterEnabled = communicationIntegrations?.items?.some(
+    (integration) => integration.provider === "greeter" && integration.is_enabled,
+  ) ?? false;
+  const canUseManualCalling = Boolean(greeterEnabled && greeterMe?.available);
+
+  const canUseWhatsApp = Boolean(
+    (role === "admin" || role === "manager" || role === "executive" || isSuperadmin)
+      && pipebotEnabled,
+  );
+
   const canWrite = true;
   const canEditLead = true;
   const currentUserId = user?.id ? Number(user.id) : null;
@@ -653,6 +718,9 @@ const renameLeadStatus = useMutation({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const [view360Id, setView360Id] = useState<number | null>(null);
+  const [communicationLead, setCommunicationLead] = useState<Lead | null>(null);
+  const [whatsAppDialogOpen, setWhatsAppDialogOpen] = useState(false);
+  const [emailInboxLeadId, setEmailInboxLeadId] = useState<number | null>(null);
   const [qualificationLead, setQualificationLead] = useState<Lead | null>(null);
   const [qualificationOpen, setQualificationOpen] = useState(false);
   const [qualificationBuilderOpen, setQualificationBuilderOpen] = useState(false);
@@ -1988,14 +2056,57 @@ const renameLeadStatus = useMutation({
                         </div>
                       </TableCell>
                       <TableCell className="text-left">
-                        <div className="flex items-center justify-start gap-1.5 text-sm text-slate-700 dark:text-slate-200">
-                          <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <div
+                          className="flex items-center justify-start gap-1.5 text-sm text-slate-700 dark:text-slate-200"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            disabled={!lead.email}
+                            title={lead.email ? `Open email inbox for ${lead.name || "this lead"}` : "No email address available"}
+                            aria-label={`Open email inbox for ${lead.name || "lead"}`}
+                            onClick={() => setEmailInboxLeadId(lead.id)}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                          >
+                            <Mail className="h-3.5 w-3.5" />
+                          </button>
                           {lead.email || "—"}
                         </div>
                         {lead.phone && (
-                          <div className="mt-0.5 flex items-center justify-start gap-1.5 text-xs text-muted-foreground">
-                            <Phone className="h-3 w-3 shrink-0 text-slate-400" />
-                            {lead.phone}
+                          <div className="mt-0.5 flex items-center justify-start gap-1.5 text-xs text-muted-foreground" onClick={(e) => e.stopPropagation()}>
+                            {canUseManualCalling && (
+                              <button
+                                type="button"
+                                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                                title="Call using Greeter"
+                                aria-label={`Call ${lead.name || "lead"} using Greeter`}
+                                disabled={greeterCallingLeadId !== null}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void handleGreeterCall(lead);
+                                }}
+                              >
+                                {greeterCallingLeadId === lead.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <PhoneForwarded className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-green-50 hover:text-green-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-green-950/40 dark:hover:text-green-300"
+                              title={canUseWhatsApp ? "Open WhatsApp conversation" : "WhatsApp is not available for your role"}
+                              aria-label={`WhatsApp ${lead.name || "lead"}`}
+                              disabled={!canUseWhatsApp}
+                              onClick={() => {
+                                setCommunicationLead(lead);
+                                setWhatsAppDialogOpen(true);
+                              }}
+                            >
+                              <MessageCircle className="h-3.5 w-3.5" />
+                            </button>
+                            <span>{lead.phone}</span>
                           </div>
                         )}
                       </TableCell>
@@ -2817,6 +2928,27 @@ const renameLeadStatus = useMutation({
           setQualificationOpen(true);
         }}
       />
+      {/* Row-level communication dialogs — opened by the compact icons beside each phone number. */}
+      <LeadWhatsAppDialog
+        open={whatsAppDialogOpen}
+        onOpenChange={(open) => {
+          setWhatsAppDialogOpen(open);
+          if (!open) setCommunicationLead(null);
+        }}
+        leadId={communicationLead?.id ?? null}
+        leadName={communicationLead?.name ?? null}
+        leadPhone={communicationLead?.phone ?? null}
+      />
+
+      {/* Lead-specific email inbox opened from the email icon in the table. */}
+      <LeadEmailInboxDialog
+        leadId={emailInboxLeadId}
+        open={emailInboxLeadId !== null}
+        onOpenChange={(open) => {
+          if (!open) setEmailInboxLeadId(null);
+        }}
+      />
+
       {/* ⭐ 360° Lead View — right-side panel (see components/leads/Lead360Dialog.tsx) */}
       <Lead360Dialog
         leadId={view360Id}
@@ -2836,6 +2968,10 @@ const renameLeadStatus = useMutation({
             openScheduleDialog(found);
           }
         }}
+        canSendWhatsApp={canUseWhatsApp}
+        // WhatsApp availability is ultimately enforced by the backend's
+        // tenant integration, consent, and 24-hour-window checks.
+        whatsappEnabled={canUseWhatsApp}
       />
     </div>
   );
@@ -3162,13 +3298,14 @@ function FilterField({
 //   Loader2, Users, RefreshCw, Plus, Trash2, Upload, Download,
 //   Pencil, UserPlus, ChevronDown, Star,
 //   CalendarClock, Filter, X, Search, Building2, Mail, Phone, User,
-//   ArrowUp, ArrowDown, Minus, Flame, Sparkles, PhoneCall, BadgeCheck,
+//   ArrowUp, ArrowDown, Minus, Flame, Sparkles, BadgeCheck,
 //   FileText, Trophy, XCircle, MessageSquare, ChevronLeft, ChevronRight,
 //   ChevronsLeft, ChevronsRight, SlidersHorizontal, CalendarDays, Flag, CircleDot,
-//   Eye, Check, Link as LinkIcon, PhoneMissed, PhoneForwarded,
+//   Eye, Check, Link as LinkIcon, PhoneMissed, PhoneForwarded, MessageCircle,
 // } from "lucide-react";
 // import { toast } from "sonner";
 // import { Lead360Dialog } from "@/components/leads/Lead360Dialog";
+
 // import { ExportLeadsDialog } from "@/components/leads/ExportLeadsDialog";
 
 // const VALID_STATUSES = ["new", "attempt_to_call", "call_again", "contacted", "qualified", "proposal_sent", "won", "lost"];

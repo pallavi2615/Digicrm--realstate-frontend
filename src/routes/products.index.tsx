@@ -111,9 +111,7 @@ const statusLabel: Record<string, string> = {
 };
 
 function ProductsIndex() {
-  const visibleProducts = PRODUCTS.filter(
-    (p) => p.slug.toLowerCase() !== "digiportal"
-  );
+  const visibleProducts = PRODUCTS;
 
   return (
     <SiteShell>

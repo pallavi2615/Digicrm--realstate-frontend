@@ -8,10 +8,28 @@ import {
   FileText, CheckCircle2, Clock, User, Paperclip, IndianRupee,
   TrendingUp, Plus, Activity, Pencil, Trophy, XCircle, X, Copy,
   Sparkles, PhoneCall, BadgeCheck, ArrowUp, ArrowDown, Minus, Flame,
-  MessageSquare, Users, Zap, LayoutGrid, StickyNote, History, Flag, CircleDot,
+  MessageSquare, Users, Zap, LayoutGrid, StickyNote, History, Flag, CircleDot, Bot, ChevronDown,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Banknote } from "lucide-react";
+import { LeadWhatsAppDialog } from "@/components/leads/LeadWhatsAppDialog";
+import { LeadCommunicationHistory } from "@/components/leads/LeadCommunicationHistory";
+import { LeadEmailInboxDialog } from "@/components/leads/LeadEmailInboxDialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  getCommunicationIntegrations,
+  getLeadCommunicationActivities,
+  initiateTaskVocalLeadCall,
+} from "@/lib/communication.api";
+import {
+  getMyGreeterCallAvailability,
+  initiateGreeterLeadCall,
+} from "@/lib/greeter.api";
 
 interface Props {
   leadId: number | null;
@@ -19,10 +37,12 @@ interface Props {
   onOpenChange: (v: boolean) => void;
   onEdit?: (profile: any) => void;
   onSchedule?: (profile: any) => void;
+  canSendWhatsApp?: boolean;
+  whatsappEnabled?: boolean;
 }
 
 type IconType = React.ComponentType<{ className?: string }>;
-type TabId = "overview" | "schedules" | "timeline" | "activity";
+type TabId = "overview" | "schedules" | "timeline" | "tracker" | "activity";
 
 const TABS: {
   id: TabId; label: string; icon: IconType;
@@ -48,6 +68,13 @@ const TABS: {
       soft: "bg-emerald-50 dark:bg-emerald-500/10",
       chip: "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
       border: "border-emerald-100 dark:border-emerald-500/25", dot: "bg-emerald-500",
+    },
+    {
+      id: "tracker", label: "Tracker", icon: Clock,
+      text: "text-cyan-600 dark:text-cyan-300", bar: "bg-cyan-600",
+      soft: "bg-cyan-50 dark:bg-cyan-500/10",
+      chip: "bg-cyan-100 text-cyan-700 dark:bg-cyan-500/20 dark:text-cyan-300",
+      border: "border-cyan-100 dark:border-cyan-500/25", dot: "bg-cyan-500",
     },
     {
       id: "activity", label: "Activity", icon: Zap,
@@ -131,10 +158,136 @@ const initials = (name?: string | null) => {
   return ((parts[0]?.[0] ?? "?") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
 };
 
+const fmtDuration = (seconds?: number | null) => {
+  if (seconds == null || !Number.isFinite(Number(seconds))) return "—";
+  const total = Math.max(0, Math.floor(Number(seconds)));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (days) return `${days}d ${hours}h ${minutes}m`;
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m ${secs}s`;
+  return `${secs}s`;
+};
+
 /* ═════════════════════════ MAIN ═════════════════════════ */
-export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }: Props) {
+export function Lead360Dialog({
+  leadId,
+  open,
+  onOpenChange,
+  onEdit,
+  onSchedule,
+  canSendWhatsApp = false,
+  whatsappEnabled = false,
+}: Props) {
   const qc = useQueryClient();
   const [tab, setTab] = useState<TabId>("overview");
+  const [whatsAppOpen, setWhatsAppOpen] = useState(false);
+  const [emailInboxOpen, setEmailInboxOpen] = useState(false);
+  const [greeterCalling, setGreeterCalling] = useState(false);
+  const [taskVocalCalling, setTaskVocalCalling] = useState(false);
+
+  const { data: greeterAvailability } = useQuery({
+    queryKey: ["communication", "greeter", "me"],
+    queryFn: getMyGreeterCallAvailability,
+    enabled: open && Boolean(leadId),
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const { data: communicationIntegrations } = useQuery({
+    queryKey: ["communication", "integrations"],
+    queryFn: getCommunicationIntegrations,
+    enabled: open && Boolean(leadId),
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const {
+    data: communicationHistoryData,
+    isLoading: communicationHistoryLoading,
+    error: communicationHistoryError,
+  } = useQuery({
+    queryKey: ["lead-communication-activities", leadId],
+    queryFn: () => getLeadCommunicationActivities(leadId as number, { page: 1, limit: 100 }),
+    enabled: open && Boolean(leadId) && tab === "activity",
+    retry: false,
+    staleTime: 0,
+  });
+
+  const taskVocalIntegration = communicationIntegrations?.items?.find(
+    (integration) => integration.provider === "taskvocal",
+  );
+  const greeterIntegration = communicationIntegrations?.items?.find(
+    (integration) => integration.provider === "greeter",
+  );
+  const pipebotIntegration = communicationIntegrations?.items?.find(
+    (integration) => integration.provider === "pipebot",
+  );
+  const taskVocalAvailable = Boolean(
+    taskVocalIntegration?.is_enabled && taskVocalIntegration?.credentials_configured,
+  );
+  // Manual calling must be enabled for this tenant and the user's Greeter
+  // agent mapping must also be available before the option is exposed.
+  const manualCallAvailable = Boolean(
+    greeterIntegration?.is_enabled && greeterAvailability?.available,
+  );
+  // WhatsApp is exposed only when both the existing CRM permission/config
+  // and the tenant-level Pipebot switch are enabled.
+  const whatsappAvailable = Boolean(
+    canSendWhatsApp && whatsappEnabled && pipebotIntegration?.is_enabled,
+  );
+
+  const handleGreeterCall = async () => {
+    if (!leadId) return;
+    if (!manualCallAvailable) {
+      toast.error(
+        greeterAvailability?.reason ||
+          "Manual Calling is disabled or not configured for your account.",
+      );
+      return;
+    }
+    if (greeterCalling) return;
+
+    setGreeterCalling(true);
+    try {
+      const result = await initiateGreeterLeadCall(leadId);
+      toast.success(result.message || "Call request submitted to Greeter.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to submit Greeter call request.",
+      );
+    } finally {
+      setGreeterCalling(false);
+    }
+  };
+
+  const handleTaskVocalCall = async () => {
+    if (!leadId || taskVocalCalling) return;
+    if (!taskVocalAvailable) {
+      toast.error("AI Agent Calling is not enabled or configured for this company.");
+      return;
+    }
+
+    setTaskVocalCalling(true);
+    try {
+      const result = await initiateTaskVocalLeadCall(leadId);
+      toast.success(result.message || "AI Agent Call queued successfully.");
+      qc.invalidateQueries({ queryKey: ["lead-360", leadId] });
+      qc.invalidateQueries({ queryKey: ["lead-communication-activities", leadId] });
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to queue the AI Agent Call.",
+      );
+    } finally {
+      setTaskVocalCalling(false);
+    }
+  };
 
   useEffect(() => { if (open) setTab("overview"); }, [open, leadId]);
 
@@ -149,6 +302,17 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
     queryKey: ["lead-360", leadId],
     queryFn: () => apiFetch<any>(`/api/v1/leads/${leadId}/360`),
     enabled: !!leadId && open,
+  });
+
+  const {
+    data: trackerData,
+    isLoading: trackerLoading,
+    error: trackerError,
+  } = useQuery({
+    queryKey: ["lead-tracker", leadId],
+    queryFn: () => apiFetch<any>(`/api/v1/leads/${leadId}/tracker?limit=200`),
+    enabled: !!leadId && open && tab === "tracker",
+    staleTime: 0,
   });
 
   const {
@@ -197,7 +361,8 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
   const overviewTone = TABS[0];
   const schedulesTone = TABS[1];
   const timelineTone = TABS[2];
-  const activityTone = TABS[3];
+  const trackerTone = TABS[3];
+  const activityTone = TABS[4];
 
   const copy = (v?: string | null) => {
     if (!v) return;
@@ -323,6 +488,9 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
                       {t.id === "schedules" && upcoming.length > 0 && (
                         <span className={`shrink-0 rounded-full px-1 text-[9px] ${t.chip}`}>{upcoming.length}</span>
                       )}
+                      {t.id === "tracker" && (trackerData?.meta?.assignment_count ?? 0) > 0 && (
+                        <span className={`shrink-0 rounded-full px-1 text-[9px] ${t.chip}`}>{trackerData.meta.assignment_count}</span>
+                      )}
                       {active && <span className={`absolute inset-x-2 -bottom-0.5 h-0.5 rounded-full ${t.bar}`} />}
                     </button>
                   );
@@ -346,8 +514,86 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
                   >
                     <div className="divide-y divide-slate-100 dark:divide-slate-800">
                       <Row icon={User} label="Name">{p.name || "—"}</Row>
-                      <Row icon={Mail} label="Email"><CopyValue value={p.email} onCopy={copy} /></Row>
-                      <Row icon={Phone} label="Phone"><CopyValue value={p.phone} onCopy={copy} /></Row>
+                      <Row icon={Mail} label="Email">
+                        <div className="flex min-w-0 items-center justify-end gap-2">
+                          <CopyValue value={p.email} onCopy={copy} />
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            title={p.email ? "Open email inbox" : "No email address available"}
+                            aria-label="Open lead email inbox"
+                            disabled={!p.email}
+                            className="h-8 w-8 shrink-0 rounded-full border-indigo-200 text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 dark:border-indigo-500/30 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
+                            onClick={() => setEmailInboxOpen(true)}
+                          >
+                            <Mail className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </Row>
+                      <Row icon={Phone} label="Phone">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <CopyValue value={p.phone} onCopy={copy} />
+                          {whatsappAvailable && p.phone && (
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="outline"
+                              title="Open WhatsApp conversation"
+                              aria-label="Open WhatsApp conversation"
+                              className="h-8 w-8 rounded-full border-green-200 text-green-600 hover:bg-green-50 dark:border-green-500/30 dark:text-green-400 dark:hover:bg-green-500/10"
+                              onClick={() => setWhatsAppOpen(true)}
+                            >
+                              <MessageSquare className="h-4 w-4" />
+                            </Button>
+                          )}
+                          {p.phone && (manualCallAvailable || taskVocalAvailable) && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  title="Choose calling method"
+                                  aria-label="Choose calling method"
+                                  className="h-8 gap-1.5 rounded-full border-blue-200 px-3 text-blue-600 hover:bg-blue-50 dark:border-blue-500/30 dark:text-blue-400 dark:hover:bg-blue-500/10"
+                                  disabled={greeterCalling || taskVocalCalling}
+                                >
+                                  {greeterCalling || taskVocalCalling ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <PhoneCall className="h-4 w-4" />
+                                  )}
+                                  <span className="text-xs">Call</span>
+                                  <ChevronDown className="h-3 w-3" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-52">
+                                {manualCallAvailable && (
+                                  <DropdownMenuItem
+                                    disabled={greeterCalling}
+                                    onSelect={() => void handleGreeterCall()}
+                                    className="cursor-pointer"
+                                  >
+                                    <PhoneCall className="h-4 w-4 text-blue-600" />
+                                    <span>Manual Call</span>
+                                  </DropdownMenuItem>
+                                )}
+                                {taskVocalAvailable && (
+                                  <DropdownMenuItem
+                                    disabled={taskVocalCalling}
+                                    onSelect={() => void handleTaskVocalCall()}
+                                    className="cursor-pointer"
+                                  >
+                                    <Bot className="h-4 w-4 text-violet-600" />
+                                    <span>AI Agent Call</span>
+                                  </DropdownMenuItem>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+                        </div>
+                      </Row>
                       <Row icon={Building2} label="Company">{p.company_name || "—"}</Row>
                       <Row icon={Briefcase} label="Designation">{p.designation || "—"}</Row>
                       <Row icon={Activity} label="Industry">{p.industry || "—"}</Row>
@@ -581,9 +827,127 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
                 </Section>
               )}
 
+              {/* ---------- Persistent Lead Tracker ---------- */}
+              {tab === "tracker" && (
+                <div className="space-y-4">
+                  {trackerLoading ? (
+                    <div className="flex items-center justify-center gap-2 rounded-xl border border-cyan-100 bg-white p-8 text-sm text-muted-foreground dark:border-cyan-500/25 dark:bg-slate-900/60">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Loading lead tracker...
+                    </div>
+                  ) : trackerError ? (
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-600 dark:border-red-500/30 dark:bg-red-500/10">
+                      Failed to load tracker: {String(trackerError)}
+                    </div>
+                  ) : (
+                    <>
+                      <Section title="Lead creation" icon={History} tone={trackerTone}>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                          <span className="text-muted-foreground">Created</span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {fmtDateTime(trackerData?.created_at || p?.created_at)}
+                          </span>
+                        </div>
+                        <div className="mt-2 text-xs text-muted-foreground">
+                          Current owner: <span className="font-medium text-slate-700 dark:text-slate-200">{trackerData?.current_assigned_to_name || p?.assigned_to_name || p?.assigned_to || "Unassigned"}</span>
+                        </div>
+                      </Section>
+
+                      <Section title={`Assignment history (${trackerData?.assignment_history?.length ?? 0})`} icon={Users} tone={trackerTone}>
+                        {!trackerData?.assignment_history?.length ? (
+                          <EmptyNote text="No assignment history has been recorded for this lead." tone={trackerTone} />
+                        ) : (
+                          <ol className="space-y-3">
+                            {trackerData.assignment_history.map((item: any, index: number) => (
+                              <li key={item.id ?? `assignment-${index}`} className={`rounded-xl border p-3 ${trackerTone.border} ${trackerTone.soft}`}>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-sm font-semibold text-slate-900 dark:text-white">{item.assigned_to_name || "Unassigned"}</span>
+                                  <Badge variant="outline" className="rounded-full text-[10px] capitalize">{String(item.response_status || "pending").replace(/_/g, " ")}</Badge>
+                                </div>
+                                <div className="mt-1 text-xs text-muted-foreground">Assigned {fmtDateTime(item.started_at)}</div>
+                                <div className="mt-1 text-xs text-muted-foreground">
+                                  Assigned by: <span className="font-medium text-slate-700 dark:text-slate-200">{item.assigned_by_name || "System / unavailable"}</span>
+                                </div>
+                                {item.previous_assigned_to_name && (
+                                  <div className="mt-1 text-xs text-muted-foreground">Previous owner: {item.previous_assigned_to_name}</div>
+                                )}
+                                {item.ended_at && <div className="mt-1 text-xs text-muted-foreground">Assignment ended: {fmtDateTime(item.ended_at)}</div>}
+                                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <div className="rounded-lg bg-white/80 p-2 dark:bg-slate-950/40">
+                                    <div className="text-[10px] uppercase tracking-wide text-muted-foreground">First response</div>
+                                    <div className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">{fmtDateTime(item.first_response_at)}</div>
+                                  </div>
+                                  <div className="rounded-lg bg-white/80 p-2 dark:bg-slate-950/40">
+                                    <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Response duration</div>
+                                    <div className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
+                                      {item.first_response_duration_seconds != null
+                                        ? fmtDuration(item.first_response_duration_seconds)
+                                        : item.current_response_elapsed_seconds != null
+                                          ? `${fmtDuration(item.current_response_elapsed_seconds)} · running`
+                                          : "No response recorded"}
+                                    </div>
+                                  </div>
+                                </div>
+                                {(item.response_due_at || item.response_sla_breached_at) && (
+                                  <div className="mt-2 text-xs text-muted-foreground">
+                                    {item.response_due_at ? `SLA due: ${fmtDateTime(item.response_due_at)}` : ""}
+                                    {item.response_sla_breached_at ? ` · Breached: ${fmtDateTime(item.response_sla_breached_at)}` : ""}
+                                  </div>
+                                )}
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </Section>
+
+                      <Section title={`Activity history (${trackerData?.timeline?.length ?? 0})`} icon={Activity} tone={trackerTone}>
+                        {!trackerData?.timeline?.length ? (
+                          <EmptyNote text="No tracker activities have been recorded yet." tone={trackerTone} />
+                        ) : (
+                          <ol className="relative space-y-3 border-l border-cyan-200 pl-4 dark:border-cyan-500/30">
+                            {[...trackerData.timeline].reverse().map((event: any, index: number) => {
+                              const meta = getActivityMeta(event.event_type || "other");
+                              const EventIcon = meta.icon;
+                              return (
+                                <li key={event.id ?? `${event.event_type}-${index}`} className="relative">
+                                  <span className="absolute -left-[21px] top-1 flex h-3 w-3 items-center justify-center rounded-full border-2 border-white bg-cyan-500 dark:border-slate-900" />
+                                  <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900/60">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${meta.color}`}><EventIcon className="h-3.5 w-3.5" /></span>
+                                      <span className="min-w-0 flex-1 text-sm font-semibold text-slate-900 dark:text-white">{event.title || meta.label}</span>
+                                      <span className="text-[10px] text-muted-foreground">{fmtDateTime(event.occurred_at)}</span>
+                                    </div>
+                                    {event.description && <p className="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{event.description}</p>}
+                                    {event.actor_name && <p className="mt-1 text-[11px] text-muted-foreground">By {event.actor_name}</p>}
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        )}
+                        {trackerData?.meta?.has_more_activities && (
+                          <p className="mt-3 text-xs text-muted-foreground">Showing the latest 200 activities.</p>
+                        )}
+                      </Section>
+                    </>
+                  )}
+                </div>
+              )}
+
               {/* ---------- Activity ---------- */}
               {tab === "activity" && (
                 <>
+                  <Section title={`Communication History (${communicationHistoryData?.items?.length ?? 0})`} icon={PhoneCall} tone={activityTone}>
+                    <LeadCommunicationHistory
+                      activities={communicationHistoryData?.items ?? []}
+                      loading={communicationHistoryLoading}
+                      error={communicationHistoryError instanceof Error ? communicationHistoryError.message : null}
+                      onRefresh={() => {
+                        void qc.invalidateQueries({ queryKey: ["lead-communication-activities", leadId] });
+                      }}
+                      maxHeightClassName="max-h-[420px]"
+                    />
+                  </Section>
+
                   <Section title={`Proposals (${proposals.length})`} icon={FileText} tone={activityTone}>
                     {proposals.length === 0 ? (
                       <EmptyNote text="No proposals." tone={activityTone} />
@@ -657,6 +1021,23 @@ export function Lead360Dialog({ leadId, open, onOpenChange, onEdit, onSchedule }
           </div>
         )}
       </aside>
+
+      <LeadEmailInboxDialog
+        leadId={emailInboxOpen ? leadId : null}
+        open={emailInboxOpen}
+        onOpenChange={setEmailInboxOpen}
+      />
+
+      <LeadWhatsAppDialog
+        open={whatsAppOpen}
+        onOpenChange={setWhatsAppOpen}
+        leadId={whatsAppOpen ? leadId : null}
+        leadName={p?.name ?? null}
+        leadPhone={p?.phone ?? null}
+        onMessageSent={() => {
+          qc.invalidateQueries({ queryKey: ["lead-360", leadId] });
+        }}
+      />
     </>
   );
 }

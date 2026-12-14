@@ -536,10 +536,15 @@ export const checkInVisit = (id: number, lat?: number, lng?: number) => {
   });
 };
 
-export const checkOutVisit = (id: number) =>
-  apiFetch<SiteVisit>(`/api/v1/realestate/site-visits/${id}/check-out`, {
+export const checkOutVisit = (id: number, lat?: number, lng?: number) => {
+  const hasCoordinates = lat !== undefined && lat !== null && lng !== undefined && lng !== null;
+  const qs = hasCoordinates
+    ? `?${new URLSearchParams({ lat: String(lat), lng: String(lng) }).toString()}`
+    : "";
+  return apiFetch<SiteVisit>(`/api/v1/realestate/site-visits/${id}/check-out${qs}`, {
     method: "POST",
   });
+};
 
 export const submitVisitFeedback = (id: number, body: Partial<SiteVisit>) =>
   apiFetch<SiteVisit>(`/api/v1/realestate/site-visits/${id}/feedback`, {

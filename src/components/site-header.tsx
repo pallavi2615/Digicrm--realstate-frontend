@@ -178,10 +178,9 @@ export function SiteHeader() {
     return () => sub.subscription.unsubscribe();
   }, []);
 
-  // Keep DigiAI visible; hide only DigiPortal from the Products dropdown.
-  const visibleProducts = PRODUCTS.filter(
-    (p) => p.slug !== "digiportal"
-  );
+  
+  // Show all products
+const visibleProducts = PRODUCTS;
 
   const platformItems = [
     {

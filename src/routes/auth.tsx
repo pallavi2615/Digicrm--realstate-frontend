@@ -608,16 +608,22 @@ type MyPermissions = {
 const DEFAULT_HOME = "/dashboard";
 const ONBOARDING_FLAG = "requires_onboarding";
 
-// ⭐ Onboarding redirect hata diya
-function resolveHome(_p: MyPermissions | null, requiresOnboarding = false): string {
-  return DEFAULT_HOME;
+function resolveHome(perms: MyPermissions | null, requiresOnboarding = false): string {
+  // Super Admin manages tenant onboarding from the tenant administration flow.
+  if (perms?.is_super_admin) return DEFAULT_HOME;
+  return requiresOnboarding ? "/onboarding" : DEFAULT_HOME;
 }
 
 function homeFromStorage(): string {
   try {
     const raw = localStorage.getItem("permissions");
     const perms = raw ? (JSON.parse(raw) as MyPermissions) : null;
-    return resolveHome(perms, localStorage.getItem(ONBOARDING_FLAG) === "true");
+    const tenantRaw = localStorage.getItem("tenant");
+    const tenant = tenantRaw ? JSON.parse(tenantRaw) : null;
+    const requiresOnboarding =
+      tenant?.is_onboarded === false ||
+      localStorage.getItem(ONBOARDING_FLAG) === "true";
+    return resolveHome(perms, requiresOnboarding);
   } catch { return DEFAULT_HOME; }
 }
 
@@ -667,8 +673,17 @@ function saveSession(raw: any): string {
   localStorage.setItem("access_token", access);
   if (refresh) localStorage.setItem("refresh_token", refresh);
   if (data.user) localStorage.setItem("user", JSON.stringify(data.user));
-  if (data.tenant) localStorage.setItem("tenant", JSON.stringify(data.tenant));
-  else localStorage.removeItem("tenant");
+  if (data.tenant) {
+    localStorage.setItem("tenant", JSON.stringify(data.tenant));
+    if (data.tenant.is_onboarded === false) {
+      localStorage.setItem(ONBOARDING_FLAG, "true");
+    } else {
+      localStorage.removeItem(ONBOARDING_FLAG);
+    }
+  } else {
+    localStorage.removeItem("tenant");
+    localStorage.removeItem(ONBOARDING_FLAG);
+  }
   notifyAuthChanged();
   return access;
 }
@@ -697,9 +712,19 @@ function AuthPage() {
 
   const completeLogin = async (data: any) => {
     const access = saveSession(data);
-    await loadPermissions(access);
-    // ⭐ Ignore onboarding flag, direct dashboard
-    navigate({ to: DEFAULT_HOME as any });
+    const permissions = await loadPermissions(access);
+    const tenant = data?.tenant;
+    const requiresOnboarding =
+      !permissions?.is_super_admin && tenant?.is_onboarded === false;
+
+    if (requiresOnboarding) {
+      localStorage.setItem(ONBOARDING_FLAG, "true");
+      navigate({ to: "/onboarding" as any, replace: true });
+      return;
+    }
+
+    localStorage.removeItem(ONBOARDING_FLAG);
+    navigate({ to: DEFAULT_HOME as any, replace: true });
   };
 
   const handleLogin = async (e: React.FormEvent) => {
