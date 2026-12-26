@@ -2,6 +2,7 @@ import { defineRoute, Outlet, redirect } from "@/lib/router-compat";
 import { AppSidebar } from "@/components/app-sidebar";
 import { AppTopbar } from "@/components/app-topbar";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
+import { ActivityBreakBar } from "@/components/attendance/ActivityBreakBar";
 
 export const Route = defineRoute("/_authenticated")({
   ssr: false,
@@ -30,6 +31,7 @@ function AuthenticatedLayout() {
         <AppSidebar />
         <SidebarInset className="flex flex-col flex-1 min-w-0">
           <AppTopbar />
+          <ActivityBreakBar />
           <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-hidden">
             <Outlet />
           </main>

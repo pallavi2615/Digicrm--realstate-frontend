@@ -631,6 +631,15 @@ function LeadsPage() {
   const pipebotEnabled = communicationIntegrations?.items?.some(
     (integration) => integration.provider === "pipebot" && integration.is_enabled,
   ) ?? false;
+  // Email requires both outgoing SMTP and incoming IMAP to be enabled.
+  // Until the integration list loads, fail closed so the mail action cannot open.
+  const smtpEmailEnabled = communicationIntegrations?.items?.some(
+    (integration) => integration.provider === "smtp" && integration.is_enabled,
+  ) ?? false;
+  const imapEmailEnabled = communicationIntegrations?.items?.some(
+    (integration) => integration.provider === "imap" && integration.is_enabled,
+  ) ?? false;
+  const emailEnabled = Boolean(smtpEmailEnabled && imapEmailEnabled);
   const greeterEnabled = communicationIntegrations?.items?.some(
     (integration) => integration.provider === "greeter" && integration.is_enabled,
   ) ?? false;
@@ -2060,16 +2069,24 @@ const renameLeadStatus = useMutation({
                           className="flex items-center justify-start gap-1.5 text-sm text-slate-700 dark:text-slate-200"
                           onClick={(event) => event.stopPropagation()}
                         >
-                          <button
-                            type="button"
-                            disabled={!lead.email}
-                            title={lead.email ? `Open email inbox for ${lead.name || "this lead"}` : "No email address available"}
-                            aria-label={`Open email inbox for ${lead.name || "lead"}`}
-                            onClick={() => setEmailInboxLeadId(lead.id)}
-                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
-                          >
-                            <Mail className="h-3.5 w-3.5" />
-                          </button>
+                          {emailEnabled && (
+                            <button
+                              type="button"
+                              disabled={!lead.email}
+                              title={lead.email ? `Open email inbox for ${lead.name || "this lead"}` : "No email address available"}
+                              aria-label={`Open email inbox for ${lead.name || "lead"}`}
+                              onClick={() => {
+                                if (!emailEnabled) {
+                                  toast.error("Email is disabled in Communication Settings.");
+                                  return;
+                                }
+                                setEmailInboxLeadId(lead.id);
+                              }}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                            >
+                              <Mail className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {lead.email || "—"}
                         </div>
                         {lead.phone && (
@@ -2941,13 +2958,15 @@ const renameLeadStatus = useMutation({
       />
 
       {/* Lead-specific email inbox opened from the email icon in the table. */}
-      <LeadEmailInboxDialog
-        leadId={emailInboxLeadId}
-        open={emailInboxLeadId !== null}
-        onOpenChange={(open) => {
-          if (!open) setEmailInboxLeadId(null);
-        }}
-      />
+      {emailEnabled && (
+        <LeadEmailInboxDialog
+          leadId={emailInboxLeadId}
+          open={emailEnabled && emailInboxLeadId !== null}
+          onOpenChange={(open) => {
+            if (!open || !emailEnabled) setEmailInboxLeadId(null);
+          }}
+        />
+      )}
 
       {/* ⭐ 360° Lead View — right-side panel (see components/leads/Lead360Dialog.tsx) */}
       <Lead360Dialog

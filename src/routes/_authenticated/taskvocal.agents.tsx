@@ -93,7 +93,9 @@ function TaskVocalAgentsPage() {
       return;
     }
     setEditingId(id);
-    setPayloadText(JSON.stringify(agent, null, 2));
+    // PATCH must contain only fields the user intends to change.
+    // A list response may include read-only provider metadata.
+    setPayloadText("{\n  \n}");
     setEditorOpen(true);
   };
 
@@ -208,7 +210,7 @@ function TaskVocalAgentsPage() {
             <Button variant="ghost" size="icon" onClick={() => setEditorOpen(false)} aria-label="Close editor"><X className="h-4 w-4" /></Button>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="flex items-start gap-2 rounded-md bg-muted/60 p-3 text-sm text-muted-foreground"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />The backend deliberately forwards this JSON to TaskVocal without imposing a local schema. Use the exact fields required by your TaskVocal account/API documentation. For edits, submit only fields supported by its PATCH API.</div>
+            <div className="flex items-start gap-2 rounded-md bg-muted/60 p-3 text-sm text-muted-foreground"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />The backend deliberately forwards this JSON to TaskVocal without imposing a local schema. For creation, enter the complete provider-required configuration. For edits, this editor starts with an empty PATCH object: add only the fields you intend to change, using the exact fields supported by your TaskVocal API documentation. Do not paste the full agent-list response here.</div>
             <div className="space-y-2"><Label htmlFor="taskvocal-agent-json">Agent configuration (JSON)</Label><Textarea id="taskvocal-agent-json" value={payloadText} onChange={(event) => setPayloadText(event.target.value)} rows={16} className="font-mono text-xs" spellCheck={false} /></div>
             <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setEditorOpen(false)} disabled={saving}>Cancel</Button><Button onClick={() => void saveAgent()} disabled={saving}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}{editingId ? "Save changes" : "Create agent"}</Button></div>
           </CardContent>

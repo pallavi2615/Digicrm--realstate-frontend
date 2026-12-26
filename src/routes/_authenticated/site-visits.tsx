@@ -12,8 +12,10 @@ import {
 import {
   CalendarClock, CheckCircle2, Clock3, Loader2, MapPin, Navigation,
   Plus, Search, UserRound, XCircle, ExternalLink, LocateFixed, Trash2, RefreshCw, ChevronLeft, ChevronRight,
+  ClipboardCheck, Check, Ban,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
 
 export const Route = defineRoute("/_authenticated/site-visits")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -57,6 +59,29 @@ type SiteVisit = {
   updated_at: string;
 };
 type VisitList = { items: SiteVisit[]; meta: { page: number; page_size: number; total_items: number; total_pages: number } };
+type AttendanceReview = {
+  site_visit_id: number;
+  site_visit_title?: string | null;
+  employee_id: number;
+  employee_name?: string | null;
+  employee_email?: string | null;
+  business_date?: string | null;
+  review_status: "pending" | "approved" | "rejected" | string;
+  checkin_at?: string | null;
+  checkout_at?: string | null;
+  location_name?: string | null;
+  location_address?: string | null;
+  checkin_lat?: number | null;
+  checkin_lng?: number | null;
+  checkin_accuracy_m?: number | null;
+  checkout_lat?: number | null;
+  checkout_lng?: number | null;
+  checkout_accuracy_m?: number | null;
+  reviewed_by?: number | null;
+  reviewed_at?: string | null;
+  review_reason?: string | null;
+};
+type AttendanceReviewList = { items: AttendanceReview[]; total: number };
 type VisitForm = {
   title: string; purpose: string; scheduled_at: string; duration_minutes: string;
   location_name: string; location_address: string; meeting_point: string;
@@ -88,6 +113,8 @@ const coordsText = (lat?: number | null, lng?: number | null) =>
 
 function SiteVisitsPage() {
   const { industry_key } = Route.useSearch();
+  const { isAdmin, isManager, isSuperAdmin } = useAuth();
+  const canReviewAttendance = !isSuperAdmin && (isAdmin || isManager);
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -102,6 +129,10 @@ function SiteVisitsPage() {
   const [selected, setSelected] = useState<SiteVisit | null>(null);
   const [placeNames, setPlaceNames] = useState<Record<string, string>>({});
   const [placeLoading, setPlaceLoading] = useState<Record<string, boolean>>({});
+  const [activeView, setActiveView] = useState<"visits" | "reviews">("visits");
+  const [reviewDecision, setReviewDecision] = useState<{ visitId: number; decision: "approved" | "rejected" } | null>(null);
+  const [reviewReason, setReviewReason] = useState("");
+  const [reviewFilter, setReviewFilter] = useState("pending");
 
   const queryString = useMemo(() => {
     const params = new URLSearchParams({ page: "1", page_size: "100" });
@@ -114,6 +145,28 @@ function SiteVisitsPage() {
   const { data, isLoading, error } = useQuery({
     queryKey: ["shared-site-visits", industry_key ?? "all", statusFilter, search],
     queryFn: () => apiFetch<VisitList>(`/api/v1/site-visits?${queryString}`),
+  });
+
+  const reviewQuery = useQuery({
+    queryKey: ["site-visit-attendance-reviews", reviewFilter],
+    enabled: canReviewAttendance,
+    queryFn: () => apiFetch<AttendanceReviewList>(`/api/v1/site-visits/attendance-reviews?review_status=${encodeURIComponent(reviewFilter)}`),
+  });
+  const reviewMutation = useMutation({
+    mutationFn: ({ visitId, decision, reason }: { visitId: number; decision: "approved" | "rejected"; reason: string }) =>
+      apiFetch(`/api/v1/site-visits/${visitId}/attendance-review`, {
+        method: "POST",
+        body: JSON.stringify({ decision, reason: reason.trim() || null }),
+      }),
+    onSuccess: (_result, variables) => {
+      toast.success(variables.decision === "approved" ? "Site Visit attendance approved" : "Site Visit attendance rejected");
+      setReviewDecision(null);
+      setReviewReason("");
+      qc.invalidateQueries({ queryKey: ["site-visit-attendance-reviews"] });
+      qc.invalidateQueries({ queryKey: ["attendance"] });
+      qc.invalidateQueries({ queryKey: ["attendance-register"] });
+    },
+    onError: (e: Error) => toast.error(e.message),
   });
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["shared-site-visits"] });
@@ -322,9 +375,32 @@ function SiteVisitsPage() {
   return <div className="space-y-6">
     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
       <div><h1 className="text-2xl font-bold tracking-tight">Site Visits</h1><p className="text-sm text-muted-foreground">Schedule visits and record check-in/check-out with separate GPS locations.</p></div>
-      <Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4 mr-2" /> Schedule Visit</Button>
+      {activeView === "visits" && <Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4 mr-2" /> Schedule Visit</Button>}
     </div>
 
+    <div className="flex flex-wrap gap-2 border-b pb-3">
+      <Button type="button" size="sm" variant={activeView === "visits" ? "default" : "outline"} onClick={() => setActiveView("visits")}>Site Visits</Button>
+      {canReviewAttendance && <Button type="button" size="sm" variant={activeView === "reviews" ? "default" : "outline"} onClick={() => setActiveView("reviews")}><ClipboardCheck className="h-4 w-4 mr-2" />Attendance Reviews</Button>}
+    </div>
+
+    {activeView === "reviews" && canReviewAttendance ? <section className="space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div><h2 className="text-lg font-semibold">Site Visit Attendance Reviews</h2><p className="text-sm text-muted-foreground">Review offsite check-in evidence before the employee's attendance is finalized as Present.</p></div>
+        <div className="flex items-center gap-2"><select className="h-9 rounded-md border bg-background px-3 text-sm" value={reviewFilter} onChange={(e) => setReviewFilter(e.target.value)}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All reviews</option></select><Button size="sm" variant="outline" onClick={() => qc.invalidateQueries({ queryKey: ["site-visit-attendance-reviews"] })}><RefreshCw className="h-4 w-4 mr-2" />Refresh</Button></div>
+      </div>
+      {reviewQuery.isLoading ? <div className="flex items-center justify-center rounded-xl border py-12 text-sm text-muted-foreground"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Loading attendance reviews...</div> : reviewQuery.error ? <div className="rounded-xl border border-destructive/30 p-5 text-sm text-destructive">Unable to load reviews: {(reviewQuery.error as Error).message}</div> : (reviewQuery.data?.items ?? []).length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center"><ClipboardCheck className="mx-auto h-8 w-8 text-muted-foreground" /><p className="mt-3 font-medium">No {reviewFilter === "all" ? "attendance" : reviewFilter} reviews found</p><p className="mt-1 text-sm text-muted-foreground">Site Visit attendance submissions will appear here after an employee checks in.</p></div> : <div className="space-y-3">{(reviewQuery.data?.items ?? []).map((item) => {
+        const statusClass = item.review_status === "approved" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300" : item.review_status === "rejected" ? "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300" : "bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300";
+        const checkinCoords = coordsText(item.checkin_lat, item.checkin_lng);
+        const checkoutCoords = coordsText(item.checkout_lat, item.checkout_lng);
+        return <article key={item.site_visit_id} className="rounded-xl border bg-card p-4 space-y-3">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{item.employee_name || `Employee #${item.employee_id}`}</h3><span className={`rounded-full px-2.5 py-1 text-xs font-medium capitalize ${statusClass}`}>{item.review_status}</span></div><p className="mt-1 text-sm text-muted-foreground">{item.employee_email || `Employee ID: ${item.employee_id}`} · {item.business_date || "Date unavailable"}</p><p className="mt-1 text-sm">{item.site_visit_title || `Site Visit #${item.site_visit_id}`}</p></div><span className="text-xs text-muted-foreground">Visit #{item.site_visit_id}</span></div>
+          <div className="grid gap-3 sm:grid-cols-2"><div className="rounded-lg bg-muted/40 p-3"><p className="text-xs font-medium text-muted-foreground">Site Visit check-in</p><p className="mt-1 text-sm">{dateText(item.checkin_at)}</p>{checkinCoords ? <><p className="mt-1 break-all font-mono text-xs">{checkinCoords}</p><p className="mt-1 text-xs text-muted-foreground">GPS accuracy: {item.checkin_accuracy_m != null ? `±${Math.round(item.checkin_accuracy_m)} m` : "Not reported"}</p><a className="mt-2 inline-flex items-center gap-1 text-xs text-primary" href={`https://www.google.com/maps?q=${item.checkin_lat},${item.checkin_lng}`} target="_blank" rel="noreferrer">View check-in map <ExternalLink className="h-3 w-3" /></a></> : <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">No GPS coordinates recorded</p>}</div>
+            <div className="rounded-lg bg-muted/40 p-3"><p className="text-xs font-medium text-muted-foreground">Site Visit check-out</p><p className="mt-1 text-sm">{dateText(item.checkout_at)}</p>{checkoutCoords ? <><p className="mt-1 break-all font-mono text-xs">{checkoutCoords}</p><p className="mt-1 text-xs text-muted-foreground">GPS accuracy: {item.checkout_accuracy_m != null ? `±${Math.round(item.checkout_accuracy_m)} m` : "Not reported"}</p><a className="mt-2 inline-flex items-center gap-1 text-xs text-primary" href={`https://www.google.com/maps?q=${item.checkout_lat},${item.checkout_lng}`} target="_blank" rel="noreferrer">View check-out map <ExternalLink className="h-3 w-3" /></a></> : <p className="mt-1 text-xs text-muted-foreground">No check-out recorded yet</p>}</div></div>
+          <div className="text-sm"><p><span className="text-muted-foreground">Location:</span> {item.location_name || item.location_address || "Not specified"}</p>{item.review_reason && <p className="mt-1"><span className="text-muted-foreground">Review note:</span> {item.review_reason}</p>}{item.reviewed_at && <p className="mt-1 text-xs text-muted-foreground">Reviewed {dateText(item.reviewed_at)}{item.reviewed_by ? ` · Reviewer ID ${item.reviewed_by}` : ""}</p>}</div>
+          {item.review_status === "pending" && <div className="flex flex-wrap gap-2 border-t pt-3"><Button size="sm" onClick={() => { setReviewReason(""); setReviewDecision({ visitId: item.site_visit_id, decision: "approved" }); }}><Check className="mr-2 h-4 w-4" />Approve attendance</Button><Button size="sm" variant="destructive" onClick={() => { setReviewReason(""); setReviewDecision({ visitId: item.site_visit_id, decision: "rejected" }); }}><Ban className="mr-2 h-4 w-4" />Reject</Button></div>}
+        </article>;
+      })}</div>}
+    </section> : activeView === "reviews" ? <div className="rounded-xl border p-6 text-sm text-muted-foreground">You don't have permission to review Site Visit attendance.</div> : <>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
       {[{ label: "Total visits", value: counts.total, icon: CalendarClock }, { label: "Scheduled", value: counts.scheduled, icon: Clock3 }, { label: "Checked in", value: counts.active, icon: Navigation }, { label: "Completed", value: counts.completed, icon: CheckCircle2 }].map((item) => <div key={item.label} className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between text-muted-foreground"><span className="text-xs">{item.label}</span><item.icon className="h-4 w-4" /></div><p className="mt-2 text-2xl font-semibold">{item.value}</p></div>)}
     </div>
@@ -393,5 +469,7 @@ function SiteVisitsPage() {
     </DialogContent></Dialog>
 
     <Dialog open={rescheduleOpen} onOpenChange={setRescheduleOpen}><DialogContent className="sm:max-w-md"><DialogHeader><DialogTitle>Reschedule site visit</DialogTitle><DialogDescription>Choose a new date and time for this visit.</DialogDescription></DialogHeader><div className="space-y-1.5"><Label>New date and time</Label><Input type="datetime-local" value={rescheduleAt} onChange={(e) => setRescheduleAt(e.target.value)} /></div><DialogFooter><Button variant="outline" onClick={() => setRescheduleOpen(false)}>Cancel</Button><Button onClick={() => { if (!selected || !rescheduleAt) return toast.error("Choose a new date and time."); if (new Date(rescheduleAt).getTime() < Date.now() - 60000) return toast.error("Choose a future date and time."); updateVisit.mutate({ id: selected.id, scheduled_at: new Date(rescheduleAt).toISOString() }); }} disabled={updateVisit.isPending || !rescheduleAt}>{updateVisit.isPending ? "Saving…" : "Save new time"}</Button></DialogFooter></DialogContent></Dialog>
+    </>}
+    <Dialog open={!!reviewDecision} onOpenChange={(open) => !open && setReviewDecision(null)}><DialogContent className="sm:max-w-md"><DialogHeader><DialogTitle>{reviewDecision?.decision === "approved" ? "Approve Site Visit attendance" : "Reject Site Visit attendance"}</DialogTitle><DialogDescription>{reviewDecision?.decision === "approved" ? "Confirm that the employee attended the offsite visit. Their attendance day will be marked Present." : "Reject this offsite attendance submission. Add a reason to help the employee understand the decision."}</DialogDescription></DialogHeader><div className="space-y-1.5"><Label>{reviewDecision?.decision === "rejected" ? "Reason (recommended)" : "Review note (optional)"}</Label><Textarea value={reviewReason} onChange={(e) => setReviewReason(e.target.value)} placeholder="Enter your review note..." maxLength={500} /></div><DialogFooter><Button variant="outline" onClick={() => setReviewDecision(null)}>Cancel</Button><Button variant={reviewDecision?.decision === "rejected" ? "destructive" : "default"} disabled={!reviewDecision || reviewMutation.isPending} onClick={() => reviewDecision && reviewMutation.mutate({ visitId: reviewDecision.visitId, decision: reviewDecision.decision, reason: reviewReason })}>{reviewMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : reviewDecision?.decision === "approved" ? <Check className="mr-2 h-4 w-4" /> : <Ban className="mr-2 h-4 w-4" />}{reviewDecision?.decision === "approved" ? "Confirm approval" : "Confirm rejection"}</Button></DialogFooter></DialogContent></Dialog>
   </div>;
 }

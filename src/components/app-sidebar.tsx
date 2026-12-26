@@ -40,19 +40,52 @@ type CommunicationIntegrationsResponse = {
   items: Array<{ provider: string; is_enabled: boolean }>;
 };
 
+type ActivityMonitorAccessResponse = {
+  activity_enabled: boolean;
+  can_view_monitor: boolean;
+};
+
+type ShiftAssignmentAvailabilityResponse = {
+  items?: Array<{ id: number }>;
+};
+
 export function AppSidebar() {
   const { state } = useSidebar();
   const collapsed = state === "collapsed";
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   // Added: get current user's role
-  const { isSuperAdmin, isAdmin } = useAuth();
+  const { user, roles, isSuperAdmin, isAdmin, isManager, isExecutive } = useAuth();
+  // Accept both canonical role keys and the legacy plain role names used by
+  // some tenant/user records. Keep Super Admin excluded from tenant settings.
+  const normalizedRole = String(user?.role || "").trim().toLowerCase().replace(/[\\s-]+/g, "_");
+  const roleSet = new Set((roles || []).map((role) => String(role).trim().toLowerCase()));
+  const isTenantAdmin = !isSuperAdmin && (isAdmin || normalizedRole === "admin" || roleSet.has("admin"));
+  const canUseDeviceAuthentication = !isSuperAdmin && (
+    isTenantAdmin || isManager || isExecutive ||
+    ["manager", "executive", "sales_manager", "sales_executive"].includes(normalizedRole) ||
+    ["manager", "executive", "sales_manager", "sales_executive"].some((role) => roleSet.has(role))
+  );
+  const canManageShiftConfiguration = !isSuperAdmin && (isTenantAdmin || isManager || normalizedRole === "manager" || normalizedRole === "sales_manager" || roleSet.has("manager") || roleSet.has("sales_manager"));
+  const canViewTaskVocalCalls = isManager || isExecutive || normalizedRole === "manager" || normalizedRole === "executive";
+  const isTenantExecutive = !isSuperAdmin && (
+    isExecutive ||
+    ["executive", "sales_executive"].includes(normalizedRole) ||
+    ["executive", "sales_executive"].some((role) => roleSet.has(role))
+  );
+  const canCheckPersonalShift = !isSuperAdmin && (
+    isTenantAdmin || isManager || isTenantExecutive ||
+    ["admin", "manager", "sales_manager", "executive", "sales_executive"].includes(normalizedRole) ||
+    ["admin", "manager", "sales_manager", "executive", "sales_executive"].some((role) => roleSet.has(role))
+  );
 
   const [groups, setGroups] = useState<NavGroup[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [openItems, setOpenItems] = useState<Set<string>>(new Set());
+  const [openItems, setOpenItems] = useState<Set<string>>(new Set(["hr_workforce"]));
   const [branding, setBranding] = useState<Branding>({ workspace_name: null, logo: null });
   const [taskVocalEnabled, setTaskVocalEnabled] = useState(false);
+  const [activityMonitorEnabled, setActivityMonitorEnabled] = useState(false);
+  const [hasPersonalShiftAssignment, setHasPersonalShiftAssignment] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -90,6 +123,68 @@ export function AppSidebar() {
     return () => { mounted = false; };
   }, [isAdmin, pathname]);
 
+  // Activity Monitor visibility comes from the tenant-scoped backend policy.
+  // Admins and Managers are checked on navigation so changes to Activity & Break
+  // take effect without a new login. The backend remains the authority for access.
+  useEffect(() => {
+    let mounted = true;
+    const role = normalizedRole;
+    const canCheckMonitor =
+      !isSuperAdmin &&
+      (isTenantAdmin || isManager || role === "manager" || role === "sales_manager" ||
+        roleSet.has("manager") || roleSet.has("sales_manager"));
+
+    if (!canCheckMonitor) {
+      setActivityMonitorEnabled(false);
+      return () => { mounted = false; };
+    }
+
+    apiFetch<ActivityMonitorAccessResponse>("/api/v1/attendance/activity/monitor-access")
+      .then((res) => {
+        if (mounted) {
+          setActivityMonitorEnabled(
+            res?.activity_enabled === true && res?.can_view_monitor === true,
+          );
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to load Activity Monitor access:", err);
+        if (mounted) setActivityMonitorEnabled(false);
+      });
+
+    return () => { mounted = false; };
+  }, [isSuperAdmin, isTenantAdmin, isManager, normalizedRole, pathname]);
+
+  // The personal Shifts & Work Hours link is shown only when the signed-in
+  // tenant user has an active assignment effective today or in the future.
+  // employee_id is always the current user's ID; the backend also enforces
+  // tenant and role scope, so this check cannot expose another employee's shifts.
+  useEffect(() => {
+    let mounted = true;
+    const employeeId = Number(user?.id);
+
+    if (!canCheckPersonalShift || !Number.isInteger(employeeId) || employeeId <= 0) {
+      setHasPersonalShiftAssignment(false);
+      return () => { mounted = false; };
+    }
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const params = new URLSearchParams({ start_date: today, employee_id: String(employeeId) });
+
+    setHasPersonalShiftAssignment(false);
+    apiFetch<ShiftAssignmentAvailabilityResponse>(`/api/v1/attendance/shifts/assignments?${params.toString()}`)
+      .then((res) => {
+        if (mounted) setHasPersonalShiftAssignment(Array.isArray(res?.items) && res.items.length > 0);
+      })
+      .catch((err) => {
+        console.error("Failed to check personal shift assignment:", err);
+        if (mounted) setHasPersonalShiftAssignment(false);
+      });
+
+    return () => { mounted = false; };
+  }, [canCheckPersonalShift, user?.id, pathname]);
+
   useEffect(() => {
     let mounted = true;
     apiFetch<MyModulesResponse>("/api/v1/tenants/my-modules")
@@ -123,7 +218,14 @@ export function AppSidebar() {
       });
     };
 
-    groups.forEach((group) => visit(group.items || []));
+    groups.forEach((group) => {
+      visit(group.items || []);
+      if (group.key === "hr_workforce") {
+        const containsActiveRoute = (items: NavItem[]): boolean =>
+          items.some((item) => item.url === pathname || containsActiveRoute(item.children || []));
+        if (containsActiveRoute(group.items || [])) activeAncestors.add(group.key);
+      }
+    });
     if (activeAncestors.size) {
       setOpenItems((previous) => {
         const next = new Set(previous);
@@ -182,13 +284,270 @@ export function AppSidebar() {
       return remaining;
     };
 
-    const cleaned = (groups || []).map((group) => ({
-      ...group,
-      // The shared /dashboard route chooses the correct industry dashboard.
-      items: collectSupportChildren(group.items || []).filter(
+    const cleaned = (groups || []).map((group) => {
+      let items = collectSupportChildren(group.items || []).filter(
         (item) => item.key !== "realestate_dashboard",
-      ),
-    }));
+      );
+
+      // HR & Workforce is presented as a named sidebar section. Its parent
+      // catalogue node is a container, so render its children directly under
+      // the section heading instead of showing a duplicate nested parent.
+      if (group.key === "hr_workforce") {
+        const hrParent = items.find((item) => item.key === "hr_workforce");
+        const hrChildren = hrParent?.children || [];
+        // The tenant/module catalogue already controls which HR & Workforce
+        // modules are enabled. Employee Directory is intentionally hidden from
+        // Executives; Admins and Managers retain their existing access.
+        // Shifts & Work Hours is re-added below only when this user has a
+        // current or future active personal shift assignment.
+        items = hrChildren.filter((item) =>
+          item.key !== "attendance_configure" &&
+          item.key !== "shifts_work_hours" &&
+          !(isTenantExecutive && item.key === "employee_directory") &&
+          (isTenantAdmin || item.key !== "payroll_inputs")
+        ).map((item) => item.key === "payroll_inputs"
+          ? { ...item, title: "Payroll Inputs", icon: "Wallet", url: "/attendance/payroll-inputs", children: [] }
+          : item
+        );
+
+        // Attendance Review & Disputes is available only when the tenant has
+        // enabled Attendance. Admins and Managers can review team/tenant items;
+        // Executives can view their own complaints and raise a correction.
+        // Super Admin is intentionally excluded from tenant attendance work.
+        const canAccessAttendanceReviews = !isSuperAdmin && (
+          isTenantAdmin ||
+          isManager ||
+          isExecutive ||
+          ["admin", "manager", "sales_manager", "executive", "sales_executive"].some(
+            (role) => normalizedRole === role || roleSet.has(role),
+          )
+        );
+        const attendanceEnabled = hrChildren.some((item) => item.key === "attendance");
+
+        // Timesheets and Payroll live inside the existing HR & Workforce
+        // section and follow the tenant Attendance module activation.
+        const canAccessTimesheets = !isSuperAdmin && (
+          isTenantAdmin || isManager || isExecutive ||
+          ["admin", "manager", "sales_manager", "executive", "sales_executive"].some(
+            (role) => normalizedRole === role || roleSet.has(role),
+          )
+        );
+        if (attendanceEnabled && canAccessTimesheets) {
+          const timesheetItem: NavItem = {
+            key: "timesheets",
+            title: "Timesheets",
+            icon: "Timer",
+            url: "/attendance/timesheets",
+            parent_key: "hr_workforce",
+            category: "hr_workforce",
+            sort_order: 5,
+            children: [],
+          };
+          items = items.filter((item) => item.key !== timesheetItem.key);
+          const attendanceIndex = items.findIndex((item) => item.key === "attendance");
+          if (attendanceIndex >= 0) items.splice(attendanceIndex + 1, 0, timesheetItem);
+          else items.push(timesheetItem);
+        }
+
+        // Performance & Appraisals is available to Admins, Managers and
+        // Executives when the tenant has enabled that HR & Workforce module.
+        // The backend further scopes Managers to their assigned team and
+        // Executives to their own records.
+        const performanceModuleEnabled = hrChildren.some((item) =>
+          ["performance_appraisals", "performance", "appraisals"].includes(item.key),
+        );
+        const canAccessPerformance = !isSuperAdmin && (
+          isTenantAdmin || isManager || isTenantExecutive ||
+          ["admin", "manager", "sales_manager", "executive", "sales_executive"].some(
+            (role) => normalizedRole === role || roleSet.has(role),
+          )
+        );
+        if (performanceModuleEnabled && canAccessPerformance) {
+          const performanceItem: NavItem = {
+            key: "performance_appraisals",
+            title: "Performance & Appraisals",
+            icon: "Award",
+            url: "/attendance/performance",
+            parent_key: "hr_workforce",
+            category: "hr_workforce",
+            sort_order: 7,
+            children: [],
+          };
+          items = items.filter((item) =>
+            !["performance_appraisals", "performance", "appraisals"].includes(item.key),
+          );
+          items.push(performanceItem);
+        }
+
+        // Payroll administration is a single Tenant Admin-only destination.
+        // Executives receive a separate self-service page for their own
+        // finalized payslips and bank details. Managers receive no payroll
+        // or bank-detail navigation.
+        if (!isSuperAdmin && isTenantExecutive && attendanceEnabled) {
+          items = items.filter((item) => item.key !== "my_payroll");
+          items.push({
+            key: "my_payroll",
+            title: "My Payroll & Payslips",
+            icon: "Wallet",
+            url: "/attendance/my-payroll",
+            parent_key: "hr_workforce",
+            category: "hr_workforce",
+            sort_order: 8,
+            children: [],
+          });
+        }
+
+
+        if (canAccessAttendanceReviews && attendanceEnabled) {
+          const reviewItem: NavItem = {
+            key: "attendance_reviews",
+            title: "Attendance Review & Disputes",
+            icon: "ClipboardCheck",
+            url: "/attendance/reviews",
+            parent_key: "hr_workforce",
+            category: "hr_workforce",
+            sort_order: 2.5,
+            children: [],
+          };
+          items = items.filter((item) => item.key !== reviewItem.key);
+          const attendanceIndex = items.findIndex((item) => item.key === "attendance");
+          if (attendanceIndex >= 0) items.splice(attendanceIndex + 1, 0, reviewItem);
+          else items.push(reviewItem);
+        }
+
+        if (hasPersonalShiftAssignment && attendanceEnabled) {
+          const personalShiftItem: NavItem = {
+            key: "shifts_work_hours",
+            title: "My Shifts & Work Hours",
+            icon: "Clock",
+            url: "/hr-workforce/shifts",
+            parent_key: "hr_workforce",
+            category: "hr_workforce",
+            sort_order: 4,
+            children: [],
+          };
+          const attendanceIndex = items.findIndex((item) => item.key === "attendance");
+          if (attendanceIndex >= 0) items.splice(attendanceIndex + 1, 0, personalShiftItem);
+          else items.push(personalShiftItem);
+        }
+
+        if (activityMonitorEnabled && (isTenantAdmin || isManager || normalizedRole === "manager" || normalizedRole === "sales_manager")) {
+          items = [
+            ...items.filter((item) => item.key !== "activity_monitor"),
+            {
+              key: "activity_monitor",
+              title: "Activity Monitor",
+              icon: "Activity",
+              url: "/attendance/activity-monitor",
+              parent_key: "hr_workforce",
+              category: "hr_workforce",
+              sort_order: 9,
+              children: [],
+            },
+          ];
+        }
+
+        // Attendance Configure is visible only to roles with at least one
+        // permitted child page. Tenant Admin sees all settings; Manager sees
+        // device tools and shift management; Executive sees device tools only.
+        if (isTenantAdmin || canUseDeviceAuthentication) {
+          const allConfigureChildren: NavItem[] = [
+              {
+                key: "attendance_configure_policy",
+                title: "General Attendance Policy",
+                icon: "SlidersHorizontal",
+                url: "/attendance/configure/policy",
+                parent_key: "attendance_configure",
+                category: "hr_workforce",
+                sort_order: 1,
+                children: [],
+              },
+              {
+                key: "attendance_configure_devices",
+                title: "Device & Authentication",
+                icon: "Fingerprint",
+                url: "/attendance/configure/devices",
+                parent_key: "attendance_configure",
+                category: "hr_workforce",
+                sort_order: 2,
+                children: [],
+              },
+              {
+                key: "attendance_configure_location",
+                title: "GPS & Office Geofence",
+                icon: "MapPin",
+                url: "/attendance/configure/location",
+                parent_key: "attendance_configure",
+                category: "hr_workforce",
+                sort_order: 3,
+                children: [],
+              },
+              {
+                key: "attendance_configure_shifts",
+                title: "Shifts & Work Hours",
+                icon: "Clock",
+                url: "/attendance/configure/shifts",
+                parent_key: "attendance_configure",
+                category: "hr_workforce",
+                sort_order: 4,
+                children: [],
+              },
+              {
+                key: "attendance_configure_holidays",
+                title: "Holiday Calendar",
+                icon: "CalendarDays",
+                url: "/attendance/configure/holidays",
+                parent_key: "attendance_configure",
+                category: "hr_workforce",
+                sort_order: 5,
+                children: [],
+              },
+              {
+                key: "attendance_configure_activity",
+                title: "Activity & Break Policy",
+                icon: "Coffee",
+                url: "/attendance/configure/activity",
+                parent_key: "attendance_configure",
+                category: "hr_workforce",
+                sort_order: 6,
+                children: [],
+              },
+              {
+                key: "attendance_configure_weekly_offs",
+                title: "Weekly Offs",
+                icon: "CalendarCheck",
+                url: "/attendance/configure/weekly-offs",
+                parent_key: "attendance_configure",
+                category: "hr_workforce",
+                sort_order: 7,
+                children: [],
+              },
+          ];
+          const configureItem: NavItem = {
+            key: "attendance_configure",
+            title: "Attendance Configure",
+            icon: "Settings2",
+            url: "/attendance/configure",
+            parent_key: "attendance",
+            category: "hr_workforce",
+            sort_order: 8,
+            children: allConfigureChildren.filter((child) => {
+              if (isTenantAdmin) return true;
+              if (child.key === "attendance_configure_devices") return canUseDeviceAuthentication;
+              if (child.key === "attendance_configure_shifts") return canManageShiftConfiguration;
+              return false;
+            }),
+          };
+          items = [...items, configureItem];
+        }
+      }
+
+      return {
+        ...group,
+        label: group.key === "hr_workforce" ? "HR & WORKFORCE" : group.label,
+        items,
+      };
+    });
 
     const dashboardItem: NavItem = {
       key: "dashboard",
@@ -243,12 +602,13 @@ export function AppSidebar() {
       }
     }
 
-    if (isAdmin && taskVocalEnabled) {
-      cleaned.push({
-        key: "taskvocal",
-        label: "AI CALLING",
-        icon: "Bot",
-        items: [
+    // Admins manage TaskVocal configuration. Managers and Executives receive
+    // navigation only to call logs; the backend still enforces team/own scope.
+    if ((isAdmin && taskVocalEnabled) || (!isAdmin && canViewTaskVocalCalls)) {
+      const taskVocalItems: NavItem[] = [];
+
+      if (isAdmin) {
+        taskVocalItems.push(
           {
             key: "taskvocal_agents",
             title: "AI Agents",
@@ -280,16 +640,36 @@ export function AppSidebar() {
             children: [],
           },
           {
-            key: "taskvocal_call_logs",
-            title: "Call Logs",
-            icon: "PhoneCall",
-            url: "/taskvocal/call-logs",
+            key: "taskvocal_webhooks",
+            title: "Webhooks",
+            icon: "Webhook",
+            url: "/taskvocal/webhooks",
             parent_key: "taskvocal",
             category: "communication",
             sort_order: 4,
             children: [],
           },
-        ],
+        );
+      }
+
+      if (isAdmin || canViewTaskVocalCalls) {
+        taskVocalItems.push({
+          key: "taskvocal_call_logs",
+          title: "Call Logs",
+          icon: "PhoneCall",
+          url: "/taskvocal/call-logs",
+          parent_key: "taskvocal",
+          category: "communication",
+          sort_order: 4,
+          children: [],
+        });
+      }
+
+      cleaned.push({
+        key: "taskvocal",
+        label: "AI CALLING",
+        icon: "Bot",
+        items: taskVocalItems,
       });
     }
 
@@ -416,15 +796,32 @@ export function AppSidebar() {
 
               return (
                 <SidebarGroup key={group.key} className="py-1.5">
-                  <div className="px-3 py-2 flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    <GroupIcon className="h-3 w-3" />
-                    {group.label}
-                  </div>
-                  <SidebarGroupContent>
-                    <SidebarMenu className="gap-0.5">
-                      {(group.items || []).map((item) => renderModule(item, 0))}
-                    </SidebarMenu>
-                  </SidebarGroupContent>
+                  {group.key === "hr_workforce" ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleItem(group.key)}
+                      aria-expanded={openItems.has(group.key)}
+                      className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[11px] font-bold uppercase tracking-wider text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-200"
+                    >
+                      <span className="flex items-center gap-2">
+                        <GroupIcon className="h-3 w-3" />
+                        {group.label}
+                      </span>
+                      <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${openItems.has(group.key) ? "rotate-180" : ""}`} />
+                    </button>
+                  ) : (
+                    <div className="px-3 py-2 flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      <GroupIcon className="h-3 w-3" />
+                      {group.label}
+                    </div>
+                  )}
+                  { (group.key !== "hr_workforce" || openItems.has(group.key)) && (
+                    <SidebarGroupContent>
+                      <SidebarMenu className="gap-0.5">
+                        {(group.items || []).map((item) => renderModule(item, 0))}
+                      </SidebarMenu>
+                    </SidebarGroupContent>
+                  )}
                 </SidebarGroup>
               );
             })}

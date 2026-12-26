@@ -8,7 +8,7 @@ import { apiFetch, apiUpload } from "@/lib/api";
 
 const COMMUNICATIONS_BASE = "/api/v1/communications";
 
-export type CommunicationProvider = "dialshree" | "greeter" | "pipebot" | "smtp" | "taskvocal";
+export type CommunicationProvider = "dialshree" | "greeter" | "imap" | "pipebot" | "smtp" | "taskvocal";
 export type CommunicationChannel = "call" | "whatsapp" | "email";
 export type CommunicationDirection = "inbound" | "outbound";
 export type WhatsAppConsentStatus = "unknown" | "opted_in" | "opted_out";
@@ -235,6 +235,86 @@ export function saveCommunicationIntegration(
   return apiFetch(`${COMMUNICATIONS_BASE}/integrations/${encodeURIComponent(provider)}`, {
     ...jsonBody(payload),
     method: "PUT",
+  });
+}
+
+
+// -----------------------------------------------------------------------------
+// Tenant email provider presets, SMTP/IMAP verification and mailbox sync
+// -----------------------------------------------------------------------------
+
+export type EmailProviderPresetKey = "gmail" | "outlook" | "zoho" | "other";
+export type EmailEncryption = "ssl" | "tls" | "starttls" | "none";
+
+export interface EmailServerPreset {
+  host: string;
+  port: number | null;
+  encryption: EmailEncryption;
+}
+
+export interface EmailProviderPreset {
+  provider: EmailProviderPresetKey;
+  label: string;
+  smtp: EmailServerPreset;
+  imap: EmailServerPreset;
+  authentication: {
+    smtp: string;
+    imap: string;
+  };
+  notes: string[];
+  documentation_url: string | null;
+}
+
+export interface EmailProviderPresetsResponse {
+  items: EmailProviderPreset[];
+  total: number;
+}
+
+export interface EmailIntegrationSettings {
+  host: string;
+  port: number;
+  encryption: EmailEncryption;
+  username: string;
+  [key: string]: unknown;
+}
+
+export interface EmailConnectionVerificationResponse {
+  provider: "smtp" | "imap";
+  connection_status: "connected" | "error" | string;
+  message: string;
+}
+
+export interface EmailMailboxSyncResponse {
+  success: boolean;
+  message: string;
+  processed: number;
+  stored: number;
+  ignored: number;
+  mailbox_folder: string | null;
+  last_processed_uid: number;
+  last_synced_at: string;
+}
+
+export function getEmailProviderPresets(): Promise<EmailProviderPresetsResponse> {
+  return apiFetch("/api/v1/email-providers/presets");
+}
+
+export function getEmailProviderPreset(provider: EmailProviderPresetKey): Promise<EmailProviderPreset> {
+  return apiFetch(`/api/v1/email-providers/presets/${encodeURIComponent(provider)}`);
+}
+
+export function verifyTenantSmtpConnection(): Promise<EmailConnectionVerificationResponse> {
+  return apiFetch(`${COMMUNICATIONS_BASE}/integrations/smtp/verify`, { method: "POST" });
+}
+
+export function verifyTenantImapConnection(): Promise<EmailConnectionVerificationResponse> {
+  return apiFetch(`${COMMUNICATIONS_BASE}/integrations/imap/verify`, { method: "POST" });
+}
+
+export function syncTenantEmailMailbox(maxMessages = 100): Promise<EmailMailboxSyncResponse> {
+  const boundedMax = Math.min(500, Math.max(1, Math.trunc(maxMessages)));
+  return apiFetch(`${COMMUNICATIONS_BASE}/integrations/imap/sync${queryString({ max_messages: boundedMax })}`, {
+    method: "POST",
   });
 }
 

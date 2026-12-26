@@ -225,6 +225,24 @@ export function Lead360Dialog({
   const pipebotIntegration = communicationIntegrations?.items?.find(
     (integration) => integration.provider === "pipebot",
   );
+  // Lead email inbox requires both outbound SMTP and inbound IMAP to be enabled.
+  // Default to disabled until integration settings have loaded.
+  const smtpEmailEnabled = Boolean(
+    communicationIntegrations?.items?.some(
+      (integration) => integration.provider === "smtp" && integration.is_enabled,
+    ),
+  );
+  const imapEmailEnabled = Boolean(
+    communicationIntegrations?.items?.some(
+      (integration) => integration.provider === "imap" && integration.is_enabled,
+    ),
+  );
+  const emailEnabled = smtpEmailEnabled && imapEmailEnabled;
+
+  useEffect(() => {
+    if (!emailEnabled) setEmailInboxOpen(false);
+  }, [emailEnabled]);
+
   const taskVocalAvailable = Boolean(
     taskVocalIntegration?.is_enabled && taskVocalIntegration?.credentials_configured,
   );
@@ -517,18 +535,26 @@ export function Lead360Dialog({
                       <Row icon={Mail} label="Email">
                         <div className="flex min-w-0 items-center justify-end gap-2">
                           <CopyValue value={p.email} onCopy={copy} />
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="outline"
-                            title={p.email ? "Open email inbox" : "No email address available"}
-                            aria-label="Open lead email inbox"
-                            disabled={!p.email}
-                            className="h-8 w-8 shrink-0 rounded-full border-indigo-200 text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 dark:border-indigo-500/30 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
-                            onClick={() => setEmailInboxOpen(true)}
-                          >
-                            <Mail className="h-4 w-4" />
-                          </Button>
+                          {emailEnabled && (
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="outline"
+                              title={p.email ? "Open email inbox" : "No email address available"}
+                              aria-label="Open lead email inbox"
+                              disabled={!p.email}
+                              className="h-8 w-8 shrink-0 rounded-full border-indigo-200 text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 dark:border-indigo-500/30 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
+                              onClick={() => {
+                                if (!emailEnabled) {
+                                  toast.error("Email is disabled in Communication Settings.");
+                                  return;
+                                }
+                                setEmailInboxOpen(true);
+                              }}
+                            >
+                              <Mail className="h-4 w-4" />
+                            </Button>
+                          )}
                         </div>
                       </Row>
                       <Row icon={Phone} label="Phone">
@@ -1022,11 +1048,19 @@ export function Lead360Dialog({
         )}
       </aside>
 
-      <LeadEmailInboxDialog
-        leadId={emailInboxOpen ? leadId : null}
-        open={emailInboxOpen}
-        onOpenChange={setEmailInboxOpen}
-      />
+      {emailEnabled && (
+        <LeadEmailInboxDialog
+          leadId={emailInboxOpen ? leadId : null}
+          open={emailEnabled && emailInboxOpen}
+          onOpenChange={(nextOpen) => {
+            if (!emailEnabled) {
+              setEmailInboxOpen(false);
+              return;
+            }
+            setEmailInboxOpen(nextOpen);
+          }}
+        />
+      )}
 
       <LeadWhatsAppDialog
         open={whatsAppOpen}

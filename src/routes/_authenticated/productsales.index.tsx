@@ -1,50 +1,53 @@
 import { defineRoute } from "@/lib/router-compat";
 import { useQuery } from "@/lib/react-data-client";
-import { supabase } from "@/integrations/supabase/client";
+import { apiFetch } from "@/lib/api";
 import { Card } from "@/components/ui/card";
-import { Package, FileText, CheckCircle2, Coins, Loader2 } from "lucide-react";
+import { Package, FileText, CheckCircle2, Coins, Loader2, AlertTriangle } from "lucide-react";
+
+type DashboardSummary = {
+  active_products: number;
+  low_stock_products: number;
+  open_quotes: number;
+  confirmed_revenue: number | string;
+  pending_commission: number | string;
+  paid_commission: number | string;
+  currency?: string;
+};
 
 export const Route = defineRoute("/_authenticated/productsales/")({
   component: ProductSalesDashboard,
 });
 
 function ProductSalesDashboard() {
-  const { data, isLoading } = useQuery({
-    queryKey: ["ps-dashboard"],
-    queryFn: async () => {
-      const [products, orders, commissions] = await Promise.all([
-        (supabase as any).from("ps_products").select("id, active, stock"),
-        (supabase as any).from("ps_orders").select("id, status, total"),
-        (supabase as any).from("ps_commissions").select("id, commission_amount, status"),
-      ]);
-      const p = products.data || [];
-      const o = orders.data || [];
-      const c = commissions.data || [];
-      return {
-        activeProducts: p.filter((x: any) => x.active).length,
-        lowStock: p.filter((x: any) => x.stock < 10).length,
-        openQuotes: o.filter((x: any) => ["draft", "sent"].includes(x.status)).length,
-        confirmedRevenue: o.filter((x: any) => ["confirmed", "fulfilled"].includes(x.status)).reduce((s: number, x: any) => s + Number(x.total || 0), 0),
-        pendingCommission: c.filter((x: any) => x.status === "pending").reduce((s: number, x: any) => s + Number(x.commission_amount || 0), 0),
-        paidCommission: c.filter((x: any) => x.status === "paid").reduce((s: number, x: any) => s + Number(x.commission_amount || 0), 0),
-      };
-    },
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["products-dashboard"],
+    queryFn: () => apiFetch<DashboardSummary>("/api/v1/products/dashboard"),
   });
 
   if (isLoading) return <div className="p-8 flex justify-center"><Loader2 className="h-6 w-6 animate-spin" /></div>;
 
+  if (error) return (
+    <div className="p-8 flex items-center gap-2 text-destructive">
+      <AlertTriangle className="h-5 w-5" />{(error as Error).message || "Unable to load Products dashboard"}
+    </div>
+  );
+
+  const currency = data?.currency || "INR";
+  const money = (value: number | string | undefined) =>
+    new Intl.NumberFormat(undefined, { style: "currency", currency, maximumFractionDigits: 2 }).format(Number(value || 0));
+
   const cards = [
-    { label: "Active Products", value: data?.activeProducts ?? 0, icon: Package, hint: `${data?.lowStock ?? 0} low stock` },
-    { label: "Open Quotes", value: data?.openQuotes ?? 0, icon: FileText, hint: "Draft or sent" },
-    { label: "Confirmed Revenue", value: `₹${(data?.confirmedRevenue ?? 0).toLocaleString()}`, icon: CheckCircle2, hint: "Confirmed & fulfilled" },
-    { label: "Commission (Pending)", value: `₹${(data?.pendingCommission ?? 0).toLocaleString()}`, icon: Coins, hint: `₹${(data?.paidCommission ?? 0).toLocaleString()} paid` },
+    { label: "Active Products", value: data?.active_products ?? 0, icon: Package, hint: `${data?.low_stock_products ?? 0} low stock` },
+    { label: "Open Quotes", value: data?.open_quotes ?? 0, icon: FileText, hint: "Draft or sent" },
+    { label: "Confirmed Revenue", value: money(data?.confirmed_revenue), icon: CheckCircle2, hint: "Confirmed & fulfilled" },
+    { label: "Commission (Pending)", value: money(data?.pending_commission), icon: Coins, hint: `${money(data?.paid_commission)} paid` },
   ];
 
   return (
     <div className="p-6 space-y-4">
       <div>
         <h2 className="text-xl font-bold" style={{ fontFamily: "var(--font-display)" }}>Overview</h2>
-        <p className="text-sm text-muted-foreground">Catalog, orders and commissions at a glance</p>
+        <p className="text-sm text-muted-foreground">Catalogue, quotes, orders and commissions at a glance.</p>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {cards.map((c) => (

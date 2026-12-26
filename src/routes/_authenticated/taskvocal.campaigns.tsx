@@ -99,9 +99,11 @@ function TaskVocalCampaignsPage() {
     if (!id) { toast.error("This campaign response does not include a campaign ID."); return; }
     setDetailLoading(true);
     try {
-      const result = await getTaskVocalCampaign<unknown>(id);
+      await getTaskVocalCampaign<unknown>(id);
       setEditingId(id);
-      setPayloadText(JSON.stringify(result, null, 2));
+      // PATCH must contain only fields the user intends to change.
+      // A GET response may include read-only provider metadata.
+      setPayloadText("{\n  \n}");
       setEditorOpen(true);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not retrieve this campaign.");
@@ -206,7 +208,7 @@ function TaskVocalCampaignsPage() {
             <p className="text-sm text-muted-foreground">Enter the campaign payload supported by your TaskVocal API account.</p>
           </DialogHeader>
           <div className="space-y-3">
-            <div className="flex items-start gap-2 rounded-md bg-muted/60 p-3 text-sm text-muted-foreground"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />Campaign fields are provider-defined. The backend forwards this JSON without imposing an undocumented schema. For edits, submit only fields supported by TaskVocal’s campaign PATCH API.</div>
+            <div className="flex items-start gap-2 rounded-md bg-muted/60 p-3 text-sm text-muted-foreground"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />Campaign fields are provider-defined. The backend forwards this JSON without imposing an undocumented schema. For creation, enter the complete provider-required configuration. For edits, this editor starts with an empty PATCH object: add only the fields you intend to change, using the exact fields supported by your TaskVocal API documentation. Do not paste the full campaign GET response here.</div>
             <div className="space-y-2"><Label htmlFor="taskvocal-campaign-json">Campaign configuration (JSON)</Label><Textarea id="taskvocal-campaign-json" value={payloadText} onChange={(event) => setPayloadText(event.target.value)} rows={15} className="font-mono text-xs" spellCheck={false} /></div>
             <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setEditorOpen(false)} disabled={saving}>Cancel</Button><Button onClick={() => void saveCampaign()} disabled={saving}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}{editingId ? "Save changes" : "Create campaign"}</Button></div>
           </div>
